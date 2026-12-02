@@ -61,7 +61,7 @@ struct BolusProfile: Equatable {
          bolusRate: Double = 3.0,
          singleBolusLimit: Double = 10.0,
          hourlyBolusLimit: Double = 30.0,
-         minIntervalSeconds: Double = 60.0,
+         minIntervalSeconds: Double = 10.0,
          reserveLowerLimit: Double = 10.0) {
         self.icr = icr
         self.isf = isf

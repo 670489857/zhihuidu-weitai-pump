@@ -58,6 +58,7 @@ final class BolusStore: ObservableObject {
         static let liveDelivery = "bolus.liveDelivery"
         static let alarmStyle = "bolus.alarmStyle"
         static let lowReservoirThreshold = "bolus.lowReservoirThreshold"
+        static let minInterval10Migrated = "bolus.minInterval10Migrated"
     }
 
     private init() {
@@ -87,6 +88,14 @@ final class BolusStore: ObservableObject {
         alarmStyle = AlarmStyle(rawValue: UserDefaults.standard.string(forKey: Keys.alarmStyle) ?? "") ?? .silent
         let threshold = UserDefaults.standard.double(forKey: Keys.lowReservoirThreshold)
         lowReservoirThreshold = threshold > 0 ? threshold : 10
+
+        // v0.3.9：最短间隔默认从 60 秒改为 10 秒，老安装迁移一次。
+        if !defaults.bool(forKey: Keys.minInterval10Migrated) {
+            if profile.minIntervalSeconds == 60 {
+                profile.minIntervalSeconds = 10
+            }
+            defaults.set(true, forKey: Keys.minInterval10Migrated)
+        }
     }
 
     // MARK: - 统计
