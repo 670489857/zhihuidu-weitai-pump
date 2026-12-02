@@ -31,10 +31,11 @@ struct SettingsView: View {
                 tempBasalCard
                 squareBolusCard
                 alarmCard
-                speedCard
                 maxBolusCard
+                speedCard
                 maxBasalCard
                 lowReservoirCard
+                safetyLimitsCard
                 deliveryCard
                 connectionCard
                 passwordCard
@@ -128,8 +129,8 @@ struct SettingsView: View {
                 }
 
                 Text(String(format: "普通波形 · 步长 0.10 U · %@ · 预计 %.0f 秒（仅预估）",
-                            bolus.profile.speed.rateText,
-                            max(1, (quickBolusUnits ?? 0) * 60 / bolus.profile.speed.unitsPerMinute)))
+                            bolus.profile.bolusRateText,
+                            max(1, (quickBolusUnits ?? 0) * bolus.profile.secondsPerUnit)))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
@@ -521,33 +522,33 @@ struct SettingsView: View {
     private var speedCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "大剂量输注速率", caption: "暂未实现，待验证：只用于界面预估，不写入泵")
-
-                HStack(spacing: 8) {
-                    ForEach(BolusSpeed.allCases) { speed in
-                        Button {
-                            bolus.profile.speed = speed
-                        } label: {
-                            VStack(spacing: 2) {
-                                Text(speed.title)
-                                    .font(.system(size: 15, weight: .medium))
-                                Text(speed.rateText)
-                                    .font(.system(size: 11))
-                                    .opacity(0.8)
-                            }
-                            .foregroundStyle(speed == bolus.profile.speed ? Color.white : AppTheme.accent)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(speed == bolus.profile.speed ? AppTheme.accent : AppTheme.accent.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                HStack(alignment: .center, spacing: 10) {
+                    Text("大剂量输注速率 [U/min]")
+                        .font(.system(size: 17, weight: .semibold))
+                    Spacer(minLength: 8)
+                    Menu {
+                        Button("1.5 U/min · 40 秒/U") { bolus.profile.bolusRate = 1.5 }
+                        Button("3 U/min · 20 秒/U") { bolus.profile.bolusRate = 3.0 }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(bolus.profile.bolusRateText)
+                                .font(.system(size: 15, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 12, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(AppTheme.accent.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
 
-                Text(String(format: "按当前档位：1 U 约 %.0f 秒，0.05 U 约 %.0f 秒；实际输注速率仍由泵决定。",
-                            60 / bolus.profile.speed.unitsPerMinute,
-                            max(1, 0.05 * 60 / bolus.profile.speed.unitsPerMinute)))
+                Text("暂未实现，待验证：只用于界面预估，不写入泵。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+
+                Text(String(format: "按当前速率：1 U 约 %.0f 秒，0.05 U 约 %.0f 秒。", bolus.profile.secondsPerUnit, max(1, 0.05 * bolus.profile.secondsPerUnit)))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -641,6 +642,57 @@ struct SettingsView: View {
         guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
               (10...50).contains(value) else { return }
         bolus.lowReservoirThreshold = (value * 10).rounded() / 10
+    }
+
+    private var safetyLimitsCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 18) {
+                sliderRow("单次上限",
+                          value: $bolus.profile.singleBolusLimit,
+                          range: 0.5...25,
+                          step: 0.5,
+                          display: String(format: "%.2f U", bolus.profile.singleBolusLimit))
+                sliderRow("每小时累计上限",
+                          value: $bolus.profile.hourlyBolusLimit,
+                          range: 0...100,
+                          step: 1,
+                          display: String(format: "%.1f U", bolus.profile.hourlyBolusLimit))
+                sliderRow("最短间隔",
+                          value: $bolus.profile.minIntervalSeconds,
+                          range: 0...300,
+                          step: 10,
+                          display: String(format: "%.0f 秒", bolus.profile.minIntervalSeconds))
+                sliderRow("余量保留下限",
+                          value: $bolus.profile.reserveLowerLimit,
+                          range: 0...50,
+                          step: 1,
+                          display: String(format: "%.0f U", bolus.profile.reserveLowerLimit))
+
+                Text("单次、每小时累计、最短间隔会在下发前拦截；余量保留下限暂未实现，待验证（目前没有储药器余量数据）。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func sliderRow(_ title: String,
+                           value: Binding<Double>,
+                           range: ClosedRange<Double>,
+                           step: Double,
+                           display: String) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 17))
+                Spacer()
+                Text(display)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Slider(value: value, in: range, step: step)
+                .tint(AppTheme.accent)
+        }
     }
 
     // MARK: - 下发开关

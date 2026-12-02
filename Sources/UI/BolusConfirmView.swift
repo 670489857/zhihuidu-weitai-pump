@@ -36,6 +36,7 @@ struct BolusConfirmView: View {
             && !isSubmitting
             && outcome == nil
             && plan.total > 0
+            && store.safetyViolation(for: plan.total) == nil
     }
 
     var body: some View {
@@ -137,6 +138,10 @@ struct BolusConfirmView: View {
                     ? "干跑模式：只把命令写入通信日志，不会向泵写入任何数据。"
                     : "真实下发：将向已配对泵写入大剂量命令。请确认剂量、泵敷贴状态与储药器余量。",
                     tone: isDryRun ? .warning : .critical)
+
+            if let violation = store.safetyViolation(for: plan.total) {
+                Callout(text: violation, tone: .critical)
+            }
 
             Callout(text: EquilDeliveryCommand.caveat, tone: .normal)
         }

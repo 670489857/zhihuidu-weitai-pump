@@ -44,6 +44,11 @@ struct BolusProfile: Equatable {
     var speed: BolusSpeed
     var basalRate: Double
     var maxBasalLimit: Double
+    var bolusRate: Double
+    var singleBolusLimit: Double
+    var hourlyBolusLimit: Double
+    var minIntervalSeconds: Double
+    var reserveLowerLimit: Double
 
     init(icr: Double = 10.0,
          isf: Double = 2.5,
@@ -52,7 +57,12 @@ struct BolusProfile: Equatable {
          dia: Double = 4.0,
          speed: BolusSpeed = .normal,
          basalRate: Double = 0.85,
-         maxBasalLimit: Double = 5.0) {
+         maxBasalLimit: Double = 5.0,
+         bolusRate: Double = 3.0,
+         singleBolusLimit: Double = 10.0,
+         hourlyBolusLimit: Double = 30.0,
+         minIntervalSeconds: Double = 60.0,
+         reserveLowerLimit: Double = 10.0) {
         self.icr = icr
         self.isf = isf
         self.target = target
@@ -61,6 +71,11 @@ struct BolusProfile: Equatable {
         self.speed = speed
         self.basalRate = basalRate
         self.maxBasalLimit = maxBasalLimit
+        self.bolusRate = bolusRate
+        self.singleBolusLimit = singleBolusLimit
+        self.hourlyBolusLimit = hourlyBolusLimit
+        self.minIntervalSeconds = minIntervalSeconds
+        self.reserveLowerLimit = reserveLowerLimit
     }
 
     static let standard = BolusProfile()
@@ -75,11 +90,31 @@ struct BolusProfile: Equatable {
 
     /// 用户可调的临时基础率上限。
     var safeMaxBasalRate: Double { min(max(maxBasalLimit, 0.5), 15.0) }
+
+    /// App 侧单次上限，与「允许的最大大剂量」取小。
+    var effectiveSingleLimit: Double {
+        min(safeMaxBolus, min(max(singleBolusLimit, 0.5), 25.0))
+    }
+
+    var safeHourlyLimit: Double { min(max(hourlyBolusLimit, 0.0), 100.0) }
+    var safeMinInterval: Double { min(max(minIntervalSeconds, 0.0), 300.0) }
+    var safeReserveLowerLimit: Double { min(max(reserveLowerLimit, 0.0), 50.0) }
+
+    var bolusRateText: String {
+        let value = min(max(bolusRate, 0.05), 12.0)
+        if abs(value.rounded() - value) < 0.01 {
+            return String(format: "%.0f U/min", value)
+        }
+        return String(format: "%.1f U/min", value)
+    }
+
+    var secondsPerUnit: Double { 60.0 / min(max(bolusRate, 0.05), 12.0) }
 }
 
 extension BolusProfile: Codable {
     enum CodingKeys: String, CodingKey {
-        case icr, isf, target, maxBolus, dia, speed, basalRate, maxBasalLimit
+        case icr, isf, target, maxBolus, dia, speed, basalRate, maxBasalLimit,
+             bolusRate, singleBolusLimit, hourlyBolusLimit, minIntervalSeconds, reserveLowerLimit
     }
 
     init(from decoder: Decoder) throws {
@@ -93,6 +128,11 @@ extension BolusProfile: Codable {
         speed = try container.decodeIfPresent(BolusSpeed.self, forKey: .speed) ?? fallback.speed
         basalRate = try container.decodeIfPresent(Double.self, forKey: .basalRate) ?? fallback.basalRate
         maxBasalLimit = try container.decodeIfPresent(Double.self, forKey: .maxBasalLimit) ?? fallback.maxBasalLimit
+        bolusRate = try container.decodeIfPresent(Double.self, forKey: .bolusRate) ?? fallback.bolusRate
+        singleBolusLimit = try container.decodeIfPresent(Double.self, forKey: .singleBolusLimit) ?? fallback.singleBolusLimit
+        hourlyBolusLimit = try container.decodeIfPresent(Double.self, forKey: .hourlyBolusLimit) ?? fallback.hourlyBolusLimit
+        minIntervalSeconds = try container.decodeIfPresent(Double.self, forKey: .minIntervalSeconds) ?? fallback.minIntervalSeconds
+        reserveLowerLimit = try container.decodeIfPresent(Double.self, forKey: .reserveLowerLimit) ?? fallback.reserveLowerLimit
     }
 
     func encode(to encoder: Encoder) throws {
@@ -105,6 +145,11 @@ extension BolusProfile: Codable {
         try container.encode(speed, forKey: .speed)
         try container.encode(basalRate, forKey: .basalRate)
         try container.encode(maxBasalLimit, forKey: .maxBasalLimit)
+        try container.encode(bolusRate, forKey: .bolusRate)
+        try container.encode(singleBolusLimit, forKey: .singleBolusLimit)
+        try container.encode(hourlyBolusLimit, forKey: .hourlyBolusLimit)
+        try container.encode(minIntervalSeconds, forKey: .minIntervalSeconds)
+        try container.encode(reserveLowerLimit, forKey: .reserveLowerLimit)
     }
 }
 
@@ -227,7 +272,7 @@ enum BolusCalculator {
             rawTotal = draft.manualUnits
         }
 
-        let capped = min(max(0, rawTotal), profile.safeMaxBolus)
+        let capped = min(max(0, rawTotal), profile.effectiveSingleLimit)
         let total = roundToHundredth(capped)
 
         var immediate = total

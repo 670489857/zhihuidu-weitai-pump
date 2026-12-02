@@ -5,6 +5,7 @@ enum AlarmStyle: String, CaseIterable, Identifiable, Codable {
     case silent
     case sound
     case vibrate
+    case soundAndVibrate
 
     var id: String { rawValue }
 
@@ -13,6 +14,7 @@ enum AlarmStyle: String, CaseIterable, Identifiable, Codable {
         case .silent: return "静音"
         case .sound: return "声音"
         case .vibrate: return "震动"
+        case .soundAndVibrate: return "声音和震动"
         }
     }
 }
@@ -107,6 +109,35 @@ final class BolusStore: ObservableObject {
     var todayCount: Int {
         let calendar = Calendar.current
         return records.filter { calendar.isDateInToday($0.date) && $0.status != .failed && $0.status != .cancelled }.count
+    }
+
+    // MARK: - 安全校核
+
+    /// 返回拦截原因；nil 表示可以下发。只统计真实已下发（sent）的大剂量。
+    func safetyViolation(for units: Double) -> String? {
+        let now = Date()
+        if units > profile.effectiveSingleLimit + 0.001 {
+            return String(format: "超过单次上限 %.2f U，已拒绝。", profile.effectiveSingleLimit)
+        }
+
+        let sent = records.filter { $0.status == .sent }
+        let hourTotal = sent
+            .filter { $0.date > now.addingTimeInterval(-3600) }
+            .reduce(0.0) { $0 + $1.total }
+        if hourTotal + units > profile.safeHourlyLimit + 0.001 {
+            return String(format: "近 1 小时已下发 %.2f U，再发 %.2f U 会超过每小时上限 %.1f U。",
+                          hourTotal, units, profile.safeHourlyLimit)
+        }
+
+        if let last = sent.first {
+            let elapsed = now.timeIntervalSince(last.date)
+            if elapsed < profile.safeMinInterval {
+                return String(format: "距上次大剂量仅 %.0f 秒，最短间隔 %.0f 秒。",
+                              max(0, elapsed), profile.safeMinInterval)
+            }
+        }
+
+        return nil
     }
 
     // MARK: - 记录维护
