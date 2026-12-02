@@ -63,7 +63,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     @Published var log: [String] = []
 
     private(set) var activePassword: String?
-    private(set) var deviceInfo: EquilDeviceInfo?
+    @Published private(set) var deviceInfo: EquilDeviceInfo?
 
     var pairingSteps: [PairingStep] {
         let hasPassword = activePassword != nil || hasStoredPassword
@@ -75,7 +75,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
                         detail: notifyReady ? "通知已订阅" : "等待订阅",
                         status: notifyReady ? .done : .todo),
             PairingStep(title: "读取泵信息",
-                        detail: deviceInfo.map { "model=\($0.model)" } ?? "等待泵返回",
+                        detail: deviceInfo.map { "固件 \($0.version)" } ?? "等待泵返回",
                         status: deviceInfo != nil ? .done : (notifyReady ? .doing : .todo)),
             PairingStep(title: "配对鉴权",
                         detail: pairingDetail,
@@ -256,7 +256,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         var updated = info
         updated.model = Int32(PairingStore.encodedValue(password))
 
-        appendLog("配对：写入密码 model=\(updated.model)")
+        appendLog("配对：写入 6 位密码（编码值不写入日志）")
         sendCommand(operation: 1, parameter: 0, data: updated.bytes(),
                     sourcePort: 0, targetPort: 0, mode: 0)
 
@@ -276,7 +276,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     private func handleDeviceInfo(_ info: EquilDeviceInfo) {
         deviceInfo = info
-        appendLog("配对：泵信息 id=\(hex(info.id)) model=\(info.model) version=\(info.version) capacity=\(info.capacity)")
+        appendLog("配对：泵信息 id=\(hex(info.id)) 密码=\(info.model == 0 ? "未设置" : "已设置") version=\(info.version) capacity=\(info.capacity)")
 
         guard let password = activePassword else { return }
         let expected = Int32(PairingStore.encodedValue(password))

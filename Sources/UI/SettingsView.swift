@@ -1,10 +1,8 @@
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject private var state: AppState
     @EnvironmentObject private var ble: EquilBLEManager
     @State private var activeSheet: ActiveSheet?
-    @State private var showResetAlert = false
 
     private enum ActiveSheet: Identifiable {
         case scanner
@@ -27,24 +25,14 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                personalSection
                 pumpSection
                 toolsSection
-                dataSection
             }
             .scrollContentBackground(.hidden)
             .background(AppTheme.background)
             .navigationTitle("设置")
             .sheet(item: $activeSheet) { sheet in
                 sheetContent(for: sheet)
-            }
-            .alert("恢复演示数据？", isPresented: $showResetAlert) {
-                Button("取消", role: .cancel) {}
-                Button("恢复", role: .destructive) {
-                    state.resetLocalData()
-                }
-            } message: {
-                Text("基础率、个人参数与泵信息将恢复为演示值。")
             }
         }
     }
@@ -58,21 +46,6 @@ struct SettingsView: View {
             PairingSheet(deviceName: ble.connectedName ?? "微泰泵") { password in
                 ble.updateStoredPassword(password)
             }
-        }
-    }
-
-    private var personalSection: some View {
-        Section {
-            numberRow("碳水比 ICR", unit: "g/U", keyPath: \.icr)
-            numberRow("敏感系数 ISF", unit: "mmol/L/U", keyPath: \.isf)
-            numberRow("目标血糖", unit: "mmol/L", keyPath: \.target)
-            numberRow("单次上限", unit: "U", keyPath: \.maxBolus)
-            numberRow("基础率上限", unit: "U/h", keyPath: \.maxBasal)
-            numberRow("胰岛素作用时间", unit: "h", keyPath: \.dia)
-        } header: {
-            Text("个人参数")
-        } footer: {
-            Text("仅本地计算使用，v0.2 不会同步到泵。")
         }
     }
 
@@ -124,7 +97,7 @@ struct SettingsView: View {
     }
 
     private var toolsSection: some View {
-        Section("科研工具") {
+        Section {
             NavigationLink {
                 LogView().environmentObject(ble)
             } label: {
@@ -139,18 +112,8 @@ struct SettingsView: View {
             } label: {
                 Label("关于与免责声明", systemImage: "info.circle")
             }
-        }
-    }
-
-    private var dataSection: some View {
-        Section {
-            Button(role: .destructive) {
-                showResetAlert = true
-            } label: {
-                Text("恢复演示数据")
-            }
         } header: {
-            Text("数据")
+            Text("工具")
         } footer: {
             Text("版本 \(version) · 包名 com.zhihuidu.weitai.pump")
         }
@@ -162,28 +125,6 @@ struct SettingsView: View {
             Spacer()
             Text(value).foregroundStyle(color)
         }
-    }
-
-    private func numberRow(_ title: String, unit: String, keyPath: WritableKeyPath<PumpSettings, Double>) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField("0", value: binding(keyPath), format: .number)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 76)
-            Text(unit)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 66, alignment: .leading)
-        }
-    }
-
-    private func binding(_ keyPath: WritableKeyPath<PumpSettings, Double>) -> Binding<Double> {
-        Binding(
-            get: { state.settings[keyPath: keyPath] },
-            set: { state.settings[keyPath: keyPath] = $0 }
-        )
     }
 }
 

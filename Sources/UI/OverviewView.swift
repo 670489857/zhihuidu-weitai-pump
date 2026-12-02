@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct OverviewView: View {
-    @EnvironmentObject private var state: AppState
     @EnvironmentObject private var ble: EquilBLEManager
     @State private var showScanner = false
 
@@ -22,8 +21,7 @@ struct OverviewView: View {
                     if ble.linkState == .connected {
                         pairingCard
                     }
-                    pumpCard
-                    metricGrid
+                    deviceCard
                     eventCard
                     disclaimer
                 }
@@ -148,37 +146,36 @@ struct OverviewView: View {
         }
     }
 
-    private var pumpCard: some View {
+    private var deviceCard: some View {
         Card {
             HStack {
                 SectionTitle(text: "泵信息")
                 Spacer()
-                Text(ble.linkState == .connected ? "实时" : "演示")
+                Text(ble.deviceInfo == nil ? "未读取" : "已读取")
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(
-                        Capsule().fill((ble.linkState == .connected ? Color.green : AppTheme.accent).opacity(0.15))
+                        Capsule().fill((ble.deviceInfo == nil ? Color.gray : Color.green).opacity(0.15))
                     )
-                    .foregroundStyle(ble.linkState == .connected ? .green : AppTheme.accent)
+                    .foregroundStyle(ble.deviceInfo == nil ? .secondary : .green)
             }
-            VStack(spacing: 10) {
-                InfoRow(label: "型号", value: state.info.model)
-                InfoRow(label: "序列号", value: state.info.serial)
-                InfoRow(label: "固件", value: state.info.firmware)
-                InfoRow(label: "运行模式", value: state.info.mode)
-                InfoRow(label: "最后同步", value: state.info.lastSync.formatted(date: .abbreviated, time: .shortened))
-            }
-            .padding(.top, 12)
-        }
-    }
 
-    private var metricGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-            MetricTile(title: "电量", value: "\(state.info.batteryPercent)", unit: "%", icon: "battery.75", tint: state.info.batteryPercent > 20 ? AppTheme.accent : AppTheme.warning)
-            MetricTile(title: "储药器", value: String(format: "%.1f", state.info.reservoirUnits), unit: "U", icon: "drop.fill")
-            MetricTile(title: "当前基础率", value: String(format: "%.2f", state.info.basalRate), unit: "U/h", icon: "chart.bar.fill")
-            MetricTile(title: "每日基础量", value: String(format: "%.2f", state.totalDailyBasal), unit: "U", icon: "sum")
+            if let info = ble.deviceInfo {
+                VStack(spacing: 10) {
+                    InfoRow(label: "设备 ID", value: hexID(info.id))
+                    InfoRow(label: "固件版本", value: "\(info.version)")
+                    InfoRow(label: "容量", value: "\(info.capacity)")
+                    InfoRow(label: "泵端密码", value: info.model == 0 ? "未设置" : "已设置",
+                            valueColor: info.model == 0 ? AppTheme.warning : .green)
+                }
+                .padding(.top, 12)
+            } else {
+                Text(ble.linkState == .connected ? "等待泵返回设备信息…" : "连接并配对后显示泵返回的设备信息。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 10)
+            }
         }
     }
 
@@ -205,10 +202,14 @@ struct OverviewView: View {
     }
 
     private var disclaimer: some View {
-        Text("科研用途 · v0.2 只读：不发送基础率、大剂量或临时基础率指令。请勿用于临床诊疗。")
+        Text("科研用途 · v0.2 仅配对：不发送基础率、大剂量或临时基础率指令。请勿用于临床诊疗。")
             .font(.footnote)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 4)
             .padding(.top, 4)
+    }
+
+    private func hexID(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02X", $0) }.joined()
     }
 }
