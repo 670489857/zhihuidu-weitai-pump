@@ -667,9 +667,9 @@ struct SettingsView: View {
                           display: String(format: "%.1f U", bolus.profile.hourlyBolusLimit))
                 sliderRow("最短间隔",
                           value: $bolus.profile.minIntervalSeconds,
-                          range: 0...300,
+                          range: 10...300,
                           step: 10,
-                          display: String(format: "%.0f 秒", bolus.profile.minIntervalSeconds))
+                          display: String(format: "%.0f 秒", bolus.profile.safeMinInterval))
                 sliderRow("余量保留下限",
                           value: $bolus.profile.reserveLowerLimit,
                           range: 0...50,

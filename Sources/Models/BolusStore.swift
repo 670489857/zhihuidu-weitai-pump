@@ -100,10 +100,19 @@ final class BolusStore: ObservableObject {
         let threshold = UserDefaults.standard.double(forKey: Keys.lowReservoirThreshold)
         lowReservoirThreshold = threshold > 0 ? threshold : 10
 
+        var needsProfileSave = false
+
+        // 最短间隔的硬下限是 10 秒；老版本滑块允许过 0，这里统一抬到 10。
+        if profile.minIntervalSeconds < 10 {
+            profile.minIntervalSeconds = 10
+            needsProfileSave = true
+        }
+
         // v0.3.9：最短间隔默认从 60 秒改为 10 秒，老安装迁移一次。
         if !defaults.bool(forKey: Keys.minInterval10Migrated) {
             if profile.minIntervalSeconds == 60 {
                 profile.minIntervalSeconds = 10
+                needsProfileSave = true
             }
             defaults.set(true, forKey: Keys.minInterval10Migrated)
         }
@@ -111,7 +120,12 @@ final class BolusStore: ObservableObject {
         // v0.3.10：报警方式默认改为「声音和震动」，老安装迁移一次。
         if !defaults.bool(forKey: Keys.alarmDefaultMigrated) {
             alarmStyle = .soundAndVibrate
+            defaults.set(alarmStyle.rawValue, forKey: Keys.alarmStyle)
             defaults.set(true, forKey: Keys.alarmDefaultMigrated)
+        }
+
+        if needsProfileSave {
+            saveProfile()
         }
     }
 

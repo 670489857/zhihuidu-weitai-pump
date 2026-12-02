@@ -97,7 +97,7 @@ struct BolusProfile: Equatable {
     }
 
     var safeHourlyLimit: Double { min(max(hourlyBolusLimit, 0.0), 100.0) }
-    var safeMinInterval: Double { min(max(minIntervalSeconds, 0.0), 300.0) }
+    var safeMinInterval: Double { min(max(minIntervalSeconds, 10.0), 300.0) }
     var safeReserveLowerLimit: Double { min(max(reserveLowerLimit, 0.0), 50.0) }
 
     var bolusRateText: String {
