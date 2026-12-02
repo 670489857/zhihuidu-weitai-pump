@@ -36,6 +36,7 @@ struct SettingsView: View {
                 maxBasalCard
                 lowReservoirCard
                 safetyLimitsCard
+                pumpSettingsStatusCard
                 deliveryCard
                 connectionCard
                 passwordCard
@@ -57,6 +58,10 @@ struct SettingsView: View {
         .navigationTitle("参数设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("写入") { writePumpSettingsToPump() }
+                    .disabled(!canWritePumpSettings)
+            }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("完成") { hideKeyboard() }
@@ -67,6 +72,10 @@ struct SettingsView: View {
             maxBolusText = String(format: "%.2f", bolus.profile.safeMaxBolus)
             maxBasalText = String(format: "%.2f", bolus.profile.safeMaxBasalRate)
             lowReservoirText = String(format: "%.0f", bolus.lowReservoirThreshold)
+            if ble.linkState == .connected, ble.pairingState == .paired, ble.pumpSettings == nil {
+                ble.readPumpSettings()
+                ble.readPumpAlarm()
+            }
         }
         .sheet(isPresented: $showPairWizard) {
             PairWizardView()
@@ -512,9 +521,9 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("暂未实现，待验证：当前只保存 App 内选择，不写泵，也不会触发泵端报警。")
+                Text("已接入泵端提示音设置（param 11）；点右上角「写入」下发，默认干跑。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -573,9 +582,9 @@ struct SettingsView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
-                Text("泵端配置暂未实现，待验证；当前只在 App 内截断。")
+                Text("已接入泵端 Setting（param 5，索引 8）；写入时其余字段沿用回读值。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -596,7 +605,7 @@ struct SettingsView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
-                Text("这个上限只在本 App 内生效，不会写入泵。")
+                Text("已接入泵端 Setting（param 5，索引 7）；App 侧同时作为临时基础率上限。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -631,9 +640,9 @@ struct SettingsView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
-                Text("暂未实现，待验证：目前没有读取泵内储药器余量，阈值暂不会触发报警。")
+                Text("已接入泵端 Setting（param 5，索引 3）；点右上角「写入」下发。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -692,6 +701,73 @@ struct SettingsView: View {
             }
             Slider(value: value, in: range, step: step)
                 .tint(AppTheme.accent)
+        }
+    }
+
+    private var canWritePumpSettings: Bool {
+        ble.linkState == .connected
+            && ble.pairingState == .paired
+            && ble.pumpSettings != nil
+            && !ble.isWritingPumpSettings
+    }
+
+    private func writePumpSettingsToPump() {
+        _ = ble.writePumpSettings(lowReservoirUnits: bolus.lowReservoirThreshold,
+                                  maxBolusUnits: bolus.profile.safeMaxBolus,
+                                  maxBasalUnits: bolus.profile.safeMaxBasalRate,
+                                  alarmRaw: bolus.alarmStyle.pumpValue,
+                                  dryRun: !bolus.liveDeliveryEnabled)
+    }
+
+    private var pumpSettingsStatusCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("泵端参数")
+                        .font(.system(size: 17, weight: .semibold))
+                    Spacer()
+                    Text(ble.pumpSettingsStatus)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+
+                if let snapshot = ble.pumpSettings {
+                    Text(String(format: "泵上：低药量 %.0f U · 最大大剂量 %.2f U · 最大基础率 %.2f U/h",
+                                snapshot.reservoirLowUnits,
+                                snapshot.bolusLimitUnits,
+                                snapshot.basalLimitUnits))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("还没读到泵参数。连上并配对后点「读取泵参数」，读到之前「写入」是禁用的。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                }
+
+                HStack {
+                    Button("读取泵参数") {
+                        ble.readPumpSettings()
+                        ble.readPumpAlarm()
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(ble.linkState != .connected || ble.pairingState != .paired)
+
+                    Spacer()
+
+                    if let alarm = ble.pumpAlarmRaw {
+                        Text("提示音回读：\(alarm)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text("写入会改低药量阈值、最大大剂量、最大基础率和提示音；其余字段沿用刚回读的值，不会整体覆盖。默认干跑，打开真实下发后才会写泵。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

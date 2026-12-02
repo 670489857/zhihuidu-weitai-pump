@@ -88,6 +88,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     private(set) var activePassword: String?
     @Published private(set) var deviceInfo: EquilDeviceInfo?
+    @Published private(set) var pumpSettings: EquilPumpSettingSnapshot?
+    @Published private(set) var pumpAlarmRaw: Int32?
+    @Published private(set) var pumpSettingsStatus = "尚未读取泵参数"
+    @Published private(set) var isWritingPumpSettings = false
 
     @Published private(set) var bolusDeliveryState: BolusDeliveryState = .idle
     @Published private(set) var lastBolusAt: Date?
@@ -258,6 +262,81 @@ final class EquilBLEManager: NSObject, ObservableObject {
         isPairingBusy = false
         deviceInfo = nil
         queryDevice()
+    }
+
+    // MARK: - 泵端参数（来自科研版 SDK 的 Setting / ParameterDelivery）
+
+    /// 读取泵端 Setting（op=2,param=5）。只读，不改泵状态。
+    func readPumpSettings() {
+        guard linkState == .connected, notifyReady, pairingState == .paired else { return }
+        pumpSettingsStatus = "读取泵参数…"
+        sendCommand(operation: 2, parameter: EquilSettingParameter.setting, data: [],
+                    sourcePort: 4, targetPort: 4, mode: 0)
+        appendLog("SETTING 读取请求 op=2 param=5")
+    }
+
+    /// 读取提示音设置（op=2,param=11）。
+    func readPumpAlarm() {
+        guard linkState == .connected, notifyReady, pairingState == .paired else { return }
+        sendCommand(operation: 2, parameter: EquilSettingParameter.alarm, data: [],
+                    sourcePort: 4, targetPort: 4, mode: 0)
+        appendLog("ALARM 读取请求 op=2 param=11")
+    }
+
+    /// 写入低药量阈值、最大大剂量、最大基础率与报警方式。
+    /// 其余 Setting 字段沿用刚读取的快照，避免覆盖泵上的其它配置。
+    /// - dryRun 为 true 时只打印 payload，不写 BLE。
+    func writePumpSettings(lowReservoirUnits: Double,
+                           maxBolusUnits: Double,
+                           maxBasalUnits: Double,
+                           alarmRaw: Int,
+                           dryRun: Bool) -> Bool {
+        guard var snapshot = pumpSettings else {
+            pumpSettingsStatus = "请先读取泵参数，再写入"
+            appendLog("SETTING 写入取消：尚未读取泵参数")
+            return false
+        }
+
+        snapshot.reservoirLowRaw = EquilPumpSettingSnapshot.raw(fromUnits: lowReservoirUnits)
+        snapshot.bolusLimitRaw = EquilPumpSettingSnapshot.raw(fromUnits: maxBolusUnits)
+        snapshot.basalLimitRaw = EquilPumpSettingSnapshot.raw(fromUnits: maxBasalUnits)
+        let settingData = snapshot.encoded()
+        let alarmData = Self.le32(Int32(clamping: alarmRaw))
+
+        appendLog("SETTING payload \(settingData.count)B \(hex(settingData))")
+        appendLog("ALARM payload \(alarmData.count)B \(hex(alarmData))")
+
+        guard !dryRun else {
+            pumpSettingsStatus = "干跑：参数只写入日志，未发送到泵"
+            appendLog("SETTING 干跑：未写入泵")
+            return true
+        }
+
+        isWritingPumpSettings = true
+        pumpSettingsStatus = "写入泵参数…"
+        sendCommand(operation: 1, parameter: EquilSettingParameter.setting, data: settingData,
+                    sourcePort: 4, targetPort: 4, mode: 0)
+
+        // 等第一条的 ACK 回来再发提示音，避免复用上一包的 ack 字段。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self else { return }
+            self.sendCommand(operation: 1, parameter: EquilSettingParameter.alarm, data: alarmData,
+                             sourcePort: 4, targetPort: 4, mode: 0)
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                guard let self else { return }
+                self.isWritingPumpSettings = false
+                self.pumpSettingsStatus = "已发送，等待回读"
+                self.readPumpSettings()
+                self.readPumpAlarm()
+            }
+        }
+        return true
+    }
+
+    private static func le32(_ value: Int32) -> [UInt8] {
+        let v = UInt32(bitPattern: value)
+        return [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
     }
 
     /// 已连接状态下重新走一遍查询/写入/回读，用于改密码后重试或刷新设备信息。
@@ -584,6 +663,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     private func completePairing() {
         isPairingBusy = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.readPumpSettings()
+            self?.readPumpAlarm()
+        }
         confirmWorkItem?.cancel()
         timeoutWorkItem?.cancel()
         pairingState = .paired
@@ -716,6 +799,25 @@ final class EquilBLEManager: NSObject, ObservableObject {
             handleTempBasalResponse(operation: operation, data: data)
         }
 
+        if parameter == EquilSettingParameter.setting,
+           let snapshot = EquilPumpSettingSnapshot(data: data) {
+            pumpSettings = snapshot
+            pumpSettingsStatus = "泵参数已读取"
+            appendLog("SETTING 回读：低药量 \(String(format: "%.2f", snapshot.reservoirLowUnits))U"
+                      + " 最大大剂量 \(String(format: "%.2f", snapshot.bolusLimitUnits))U"
+                      + " 最大基础率 \(String(format: "%.2f", snapshot.basalLimitUnits))U/h")
+        }
+
+        if parameter == EquilSettingParameter.alarm, data.count >= 4 {
+            let raw = Int32(bitPattern: UInt32(data[0])
+                | (UInt32(data[1]) << 8)
+                | (UInt32(data[2]) << 16)
+                | (UInt32(data[3]) << 24))
+            pumpAlarmRaw = raw
+            pumpSettingsStatus = "提示音设置已读取"
+            appendLog("ALARM 回读：\(raw)")
+        }
+
         if rxSourcePort == 0, parameter == 0, let info = EquilDeviceInfo.parse(data) {
             handleDeviceInfo(info)
         }
@@ -739,6 +841,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         pairingDetail = "连接已断开"
         isPairingBusy = false
         deviceInfo = nil
+        pumpSettings = nil
+        pumpAlarmRaw = nil
+        pumpSettingsStatus = "连接已断开"
+        isWritingPumpSettings = false
         rxUnpacker.reset()
         rawBuffer.removeAll()
         resetReceiveBuffer()

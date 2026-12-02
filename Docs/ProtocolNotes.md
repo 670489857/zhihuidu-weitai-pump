@@ -161,3 +161,18 @@ data = 12 字节，int32 小端：
 4. 取消命令是「全 0」还是独立的 operation。
 
 App 与 v0.3 一致：默认干跑，设置里打开「允许真实下发」才会写泵；大剂量与临时基础率各自 6 秒回执超时，超时记为失败。
+
+## v0.3.10 泵端参数（科研版 SDK 提取）
+
+来源：`微泰贴泵科研版_AAPS_3.4.2.6.apk` 的 `com.microtechmd.library`，只提取常量与数据布局，用 Swift 重新实现；没有把 Java SDK 或 dex 文件放进仓库。连接/配对仍是原有 6 位密码逻辑，未改动。
+
+- Presenter：`PresenterDelivery.setSetting(index, value)` / `getSetting`
+- 端口：sourcePort=4、targetPort=4
+- 读：`op=2, param=5`（data 为空）；写：`op=1, param=5`（data 为 Setting）
+- `Setting` 数据 20 字节，小端：
+  `int32 expirationTime | int32 autoOffTime | int16 reservoirLowLimit | int16 quickBolusStep | int16 occlusionLimit | int16 unitAmount | int16 basalRateLimit | int16 bolusAmountLimit`
+- 金额字段换算：设定值单位 0.001 U；short raw = value × 4 / 25，回读 value = raw × 25 / 4
+- 索引：1 expiration、2 autoOff、3 reservoirLowLimit、4 quickBolusStep、5 occlusion、6 unitAmount、7 basalRateLimit、8 bolusAmountLimit、9 bolusStep、10 bolusRatio、11 acknowledgement
+- 提示音单独走 `op=1/2, param=11`，data 为 int32：0 静音、1 仅提示音、2 仅震动、3 提示音加震动
+- App 写入策略：先读回 Setting，再只改索引 3/7/8 和 param 11，其余字段原样写回；默认干跑，打开真实下发后才会发送。
+- 尚未迁移：`ProfileBolus` 16 字节（amount0/interval0/amount1/interval1）与 `ProfileTemporary` 8 字节（amount/interval）。现有大剂量/临时基础率仍是仓库 12 字节约定，**待真机核对后再改**，不要同时打开真实下发。

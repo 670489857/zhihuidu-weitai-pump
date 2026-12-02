@@ -17,6 +17,16 @@ enum AlarmStyle: String, CaseIterable, Identifiable, Codable {
         case .soundAndVibrate: return "声音和震动"
         }
     }
+
+    /// ParameterDelivery 的 ACKNOWLEDGEMENT_* 常量。
+    var pumpValue: Int {
+        switch self {
+        case .silent: return 0
+        case .sound: return 1
+        case .vibrate: return 2
+        case .soundAndVibrate: return 3
+        }
+    }
 }
 
 final class BolusStore: ObservableObject {
@@ -59,6 +69,7 @@ final class BolusStore: ObservableObject {
         static let alarmStyle = "bolus.alarmStyle"
         static let lowReservoirThreshold = "bolus.lowReservoirThreshold"
         static let minInterval10Migrated = "bolus.minInterval10Migrated"
+        static let alarmDefaultMigrated = "bolus.alarmDefaultSoundVibrateMigrated"
     }
 
     private init() {
@@ -85,7 +96,7 @@ final class BolusStore: ObservableObject {
 
         liveDeliveryEnabled = UserDefaults.standard.bool(forKey: Keys.liveDelivery)
 
-        alarmStyle = AlarmStyle(rawValue: UserDefaults.standard.string(forKey: Keys.alarmStyle) ?? "") ?? .silent
+        alarmStyle = AlarmStyle(rawValue: UserDefaults.standard.string(forKey: Keys.alarmStyle) ?? "") ?? .soundAndVibrate
         let threshold = UserDefaults.standard.double(forKey: Keys.lowReservoirThreshold)
         lowReservoirThreshold = threshold > 0 ? threshold : 10
 
@@ -95,6 +106,12 @@ final class BolusStore: ObservableObject {
                 profile.minIntervalSeconds = 10
             }
             defaults.set(true, forKey: Keys.minInterval10Migrated)
+        }
+
+        // v0.3.10：报警方式默认改为「声音和震动」，老安装迁移一次。
+        if !defaults.bool(forKey: Keys.alarmDefaultMigrated) {
+            alarmStyle = .soundAndVibrate
+            defaults.set(true, forKey: Keys.alarmDefaultMigrated)
         }
     }
 
