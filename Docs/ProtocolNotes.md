@@ -83,3 +83,25 @@ Android 端没有对 Equil 做系统 BLE 绑定（全 dex 只有 DanaRS 调用 r
 - `PresenterSystem.queryDevice` 先 `EntityMessage(9, address, 0, 0, 0, 2, 0, EntityNumber(0,0).toByteArray())`，收到 `sourcePort == 0 && parameter == 0` 的通知后回传 `EVENT_ON_QUERY_SUCCESS`。
 
 iOS v0.2 已实现密码录入、校验与 Keychain 保存；**尚未实现把密码写入泵**，因为 `LibFrame_Pack` + `DevComm_Send` 的 10 字节头、分片、序号与校验仍未完全还原。当前连接后状态为「等待泵鉴权」，不会显示已配对。
+
+## v0.2 配对写入流程（按厂商 midware 源码实现）
+
+传输层来自 `jingfanli/source` 的 `lib_frame.c`、`devcomm.c`、`task_comm.c`，与 APK 的 `libjni_interface.so` 对应：
+
+1. 连接 FFE0/FFE1 时启用 LibFrame：帧头 `2D 2D`，正文中的 `2D`/`2F` 前插 `2F`，帧尾 `2D 2D`；FFE0/FFE1 写入使用 no-response。F000/F001 为裸 DevComm 包，不开帧。
+2. 每条逻辑设备对应一个 DevComm 链路，链路地址固定 0；包长 16 字节。
+3. 首包 12 字节头 + 4 字节数据；后续包 6 字节头 + 10 字节数据。control 低 6 位 identity、bit6 为 ACK 模式、bit7 为结束位；offset 依次 0/10/20。
+4. CRC8 Maxim（poly 0x8C，init 0）覆盖包头前 5 字节；CRC16（poly 0xA001，init 0xFFFF）覆盖 `[sourcePort, targetPort, ackLo, ackHi]` + 整条消息 payload，只放在首包。
+5. 命令 payload = `[operation, parameter] + data`。查询：`op=2, param=0, data=[0,0,0,0]`；设置密码：`op=1, param=0, data=EntityDevice 20 字节`。
+6. `EntityDevice`：6 字节 ID + 1 字节 endian + 1 字节 type + 3 个 int32（model/version/capacity）。model 为 6 位密码按十六进制拼成的整数（`123456` → `0x123456`）。
+
+App 状态机：
+
+- 连接并订阅通知后，延时 2 秒等待服务发现完成（优先 FFE0）。
+- 发送查询；收到 `sourcePort==0 && parameter==0` 的 20 字节响应后解析 `EntityDevice`。
+- `model==0`：把 model 改为密码值后发送设置命令，0.8 秒后再次查询确认。
+- `model==密码值`：配对成功。
+- `model` 为其它非 0 值：判定泵已被其它端设过密码，提示输入原密码。
+- 查询/写入 4 秒无响应则失败，不假装成功。
+
+尚未验证：真实泵的 FFE0 帧开关、逻辑设备地址、ACK 回包、EntityDevice 的 endian 与型号字段。首次真机测试应只做查询/配对，不同时进行输注。

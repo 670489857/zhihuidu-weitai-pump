@@ -9,11 +9,12 @@
 - ✅ iOS 16+，SwiftUI，暗色医疗风界面
 - ✅ BLE 扫描（广播名包含 `Equil`）、连接、GATT 服务/特征发现、通知订阅、RSSI 与通信日志
 - ✅ 配对流程：6 位配对密码录入、格式校验（非全 0）、Keychain 保存、配对进度清单
-- ⚠️ 配对密码写入泵的鉴权命令**尚未接通**：连接后显示「等待泵鉴权」，不会假装配对成功
+- ✅ 配对写入：按厂商 midware 源码实现 LibFrame 0x2D/0x2F 帧、DevComm 16 字节分包、CRC8/CRC16、EntityDevice 序列化；连接后自动「查询泵信息 → 写入密码 → 回读确认」
+- ⚠️ 上述帧层与配对命令**尚未在真实泵上验证**，首次连接请保留泵端物理急停/断开手段，并以通信日志为准
 - ✅ 概览 / 基础率 / 大剂量计算器 / 记录 / 设置 五个页签
 - ✅ 演示数据与本地持久化（个人参数、基础率、泵信息）
 - ⚠️ **只读版本：不发送任何输注/执行指令**（基础率、大剂量、临时基础率、排气、回退均未开放）
-- ⚠️ 帧层（DevComm/LibFrame/校验）尚未真机校准，详见 `Docs/ProtocolNotes.md`
+- ⚠️ 帧层（DevComm/LibFrame/校验）已按源码实现，但尚未真机校准，详见 `Docs/ProtocolNotes.md`
 
 ## 功能
 
@@ -59,7 +60,7 @@ Sources/
   App/        入口与全局状态
   Models/     泵信息、基础率、记录、个人参数
   BLE/        CoreBluetooth 链路（F000/FFE0 + F001/FFE1）
-  Protocol/   帧编解码草稿与协议状态说明
+  Protocol/   LibFrame / DevComm / CRC / EntityDevice 实现
   Pairing/    配对密码校验与 Keychain 存储
   UI/         概览、扫描、配对、基础率、大剂量、记录、设置
 Docs/ProtocolNotes.md   Android 包与传输层逆向记录
