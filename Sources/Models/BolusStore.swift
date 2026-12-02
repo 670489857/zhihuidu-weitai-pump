@@ -1,6 +1,22 @@
 import Foundation
 import Combine
 
+enum AlarmStyle: String, CaseIterable, Identifiable, Codable {
+    case silent
+    case sound
+    case vibrate
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .silent: return "静音"
+        case .sound: return "声音"
+        case .vibrate: return "震动"
+        }
+    }
+}
+
 final class BolusStore: ObservableObject {
     static let shared = BolusStore()
 
@@ -21,6 +37,16 @@ final class BolusStore: ObservableObject {
         didSet { defaults.set(liveDeliveryEnabled, forKey: Keys.liveDelivery) }
     }
 
+    /// 报警方式：暂未接入泵端配置，仅保存 App 侧选择。
+    @Published var alarmStyle: AlarmStyle {
+        didSet { defaults.set(alarmStyle.rawValue, forKey: Keys.alarmStyle) }
+    }
+
+    /// 低药量报警阈值：暂未读取储药器余量，仅保存设定。
+    @Published var lowReservoirThreshold: Double {
+        didSet { defaults.set(lowReservoirThreshold, forKey: Keys.lowReservoirThreshold) }
+    }
+
     private let defaults = UserDefaults.standard
 
     private enum Keys {
@@ -28,6 +54,8 @@ final class BolusStore: ObservableObject {
         static let records = "bolus.records"
         static let tempRecords = "tempBasal.records"
         static let liveDelivery = "bolus.liveDelivery"
+        static let alarmStyle = "bolus.alarmStyle"
+        static let lowReservoirThreshold = "bolus.lowReservoirThreshold"
     }
 
     private init() {
@@ -53,6 +81,10 @@ final class BolusStore: ObservableObject {
         }
 
         liveDeliveryEnabled = UserDefaults.standard.bool(forKey: Keys.liveDelivery)
+
+        alarmStyle = AlarmStyle(rawValue: UserDefaults.standard.string(forKey: Keys.alarmStyle) ?? "") ?? .silent
+        let threshold = UserDefaults.standard.double(forKey: Keys.lowReservoirThreshold)
+        lowReservoirThreshold = threshold > 0 ? threshold : 10
     }
 
     // MARK: - 统计

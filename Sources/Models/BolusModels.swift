@@ -17,12 +17,21 @@ enum BolusSpeed: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    var detail: String {
+    /// 界面预估用的固定速率；真正的泵端速率设置尚未接入。
+    var unitsPerMinute: Double {
         switch self {
-        case .slow: return "约 60 秒内完成"
-        case .normal: return "约 30 秒内完成"
-        case .fast: return "约 10 秒内完成"
+        case .slow: return 1
+        case .normal: return 2
+        case .fast: return 3
         }
+    }
+
+    var detail: String {
+        String(format: "1 U 约 %.0f 秒", 60 / unitsPerMinute)
+    }
+
+    var rateText: String {
+        String(format: "%.0f U/min", unitsPerMinute)
     }
 }
 

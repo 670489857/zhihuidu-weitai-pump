@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var squareMinutesText = "60"
     @State private var maxBolusText = "10"
     @State private var maxBasalText = "5"
+    @State private var lowReservoirText = "10"
 
     @State private var pendingBolusPlan: BolusPlan?
     @State private var pendingTempPlan: TempBasalPlan?
@@ -29,8 +30,11 @@ struct SettingsView: View {
                 bolusCard
                 tempBasalCard
                 squareBolusCard
+                alarmCard
+                speedCard
                 maxBolusCard
                 maxBasalCard
+                lowReservoirCard
                 deliveryCard
                 connectionCard
                 passwordCard
@@ -61,6 +65,7 @@ struct SettingsView: View {
             password = PairingStore.shared.password ?? ""
             maxBolusText = String(format: "%.2f", bolus.profile.safeMaxBolus)
             maxBasalText = String(format: "%.2f", bolus.profile.safeMaxBasalRate)
+            lowReservoirText = String(format: "%.0f", bolus.lowReservoirThreshold)
         }
         .sheet(isPresented: $showPairWizard) {
             PairWizardView()
@@ -122,7 +127,9 @@ struct SettingsView: View {
                     sendQuickBolus()
                 }
 
-                Text("普通波形 · 步长 0.10 U · 输注速率由泵决定")
+                Text(String(format: "普通波形 · 步长 0.10 U · %@ · 预计 %.0f 秒（仅预估）",
+                            bolus.profile.speed.rateText,
+                            max(1, (quickBolusUnits ?? 0) * 60 / bolus.profile.speed.unitsPerMinute)))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
@@ -476,6 +483,77 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - 报警与速度
+
+    private var alarmCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("报警方式")
+                        .font(.system(size: 17, weight: .semibold))
+                    Spacer()
+                    Menu {
+                        ForEach(AlarmStyle.allCases) { style in
+                            Button(style.title) { bolus.alarmStyle = style }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(bolus.alarmStyle.title)
+                                .font(.system(size: 15, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(AppTheme.accent.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+
+                Text("暂未实现，待验证：当前只保存 App 内选择，不写泵，也不会触发泵端报警。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var speedCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "大剂量输注速率", caption: "暂未实现，待验证：只用于界面预估，不写入泵")
+
+                HStack(spacing: 8) {
+                    ForEach(BolusSpeed.allCases) { speed in
+                        Button {
+                            bolus.profile.speed = speed
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(speed.title)
+                                    .font(.system(size: 15, weight: .medium))
+                                Text(speed.rateText)
+                                    .font(.system(size: 11))
+                                    .opacity(0.8)
+                            }
+                            .foregroundStyle(speed == bolus.profile.speed ? Color.white : AppTheme.accent)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(speed == bolus.profile.speed ? AppTheme.accent : AppTheme.accent.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Text(String(format: "按当前档位：1 U 约 %.0f 秒，0.05 U 约 %.0f 秒；实际输注速率仍由泵决定。",
+                            60 / bolus.profile.speed.unitsPerMinute,
+                            max(1, 0.05 * 60 / bolus.profile.speed.unitsPerMinute)))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     // MARK: - 安全上限
 
     private var maxBolusCard: some View {
@@ -493,6 +571,10 @@ struct SettingsView: View {
                 Text(String(format: "当前上限：%.2f U", bolus.profile.safeMaxBolus))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+
+                Text("泵端配置暂未实现，待验证；当前只在 App 内截断。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
             }
         }
     }
@@ -530,6 +612,35 @@ struct SettingsView: View {
         guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
               (0.5...15).contains(value) else { return }
         bolus.profile.maxBasalLimit = (value * 100).rounded() / 100
+    }
+
+    private var lowReservoirCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "低药量报警阈值 [U]", caption: "10 - 50 U")
+
+                FieldShell {
+                    TextField("10", text: $lowReservoirText)
+                        .keyboardType(.numberPad)
+                        .monospacedDigit()
+                        .onChange(of: lowReservoirText) { applyLowReservoir($0) }
+                }
+
+                Text(String(format: "当前阈值：%.0f U", bolus.lowReservoirThreshold))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                Text("暂未实现，待验证：目前没有读取泵内储药器余量，阈值暂不会触发报警。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func applyLowReservoir(_ text: String) {
+        guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              (10...50).contains(value) else { return }
+        bolus.lowReservoirThreshold = (value * 10).rounded() / 10
     }
 
     // MARK: - 下发开关
