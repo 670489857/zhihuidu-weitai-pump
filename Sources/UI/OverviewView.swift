@@ -19,6 +19,9 @@ struct OverviewView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     linkCard
+                    if ble.linkState == .connected {
+                        pairingCard
+                    }
                     pumpCard
                     metricGrid
                     eventCard
@@ -59,7 +62,7 @@ struct OverviewView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("微泰贴泵 · 科研版")
                         .font(.headline)
-                    Text(ble.linkState.rawValue + (ble.linkState == .connected ? " · 只读模式" : ""))
+                    Text(ble.linkState == .connected ? ble.pairingState.rawValue : ble.linkState.rawValue)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -80,6 +83,68 @@ struct OverviewView: View {
                 InfoRow(label: "通知订阅", value: ble.notifyReady ? "已订阅" : "等待中",
                         valueColor: ble.notifyReady ? .green : AppTheme.warning)
             }
+        }
+    }
+
+    private var pairingCard: some View {
+        Card {
+            HStack {
+                SectionTitle(text: "配对流程")
+                Spacer()
+                Text(ble.pairingState.rawValue)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill((ble.pairingState == .paired ? Color.green : AppTheme.warning).opacity(0.15))
+                    )
+                    .foregroundStyle(ble.pairingState == .paired ? .green : AppTheme.warning)
+            }
+
+            VStack(spacing: 12) {
+                ForEach(ble.pairingSteps) { step in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: icon(for: step.status))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(color(for: step.status))
+                            .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(step.title)
+                                .font(.subheadline.weight(.medium))
+                            Text(step.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            .padding(.top, 12)
+
+            if ble.pairingState == .awaitingPump {
+                Text("密码已保存，但写入泵的鉴权命令尚未接通。本版本不会假装配对成功。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.warning)
+                    .padding(.top, 12)
+            }
+        }
+    }
+
+    private func icon(for status: PairingStep.Status) -> String {
+        switch status {
+        case .done: return "checkmark.circle.fill"
+        case .doing: return "clock.fill"
+        case .blocked: return "exclamationmark.triangle.fill"
+        case .todo: return "circle"
+        }
+    }
+
+    private func color(for status: PairingStep.Status) -> Color {
+        switch status {
+        case .done: return AppTheme.accent
+        case .doing: return AppTheme.warning
+        case .blocked: return AppTheme.warning
+        case .todo: return .gray
         }
     }
 
@@ -140,7 +205,7 @@ struct OverviewView: View {
     }
 
     private var disclaimer: some View {
-        Text("科研用途 · v0.1 只读：不发送基础率、大剂量或临时基础率指令。请勿用于临床诊疗。")
+        Text("科研用途 · v0.2 只读：不发送基础率、大剂量或临时基础率指令。请勿用于临床诊疗。")
             .font(.footnote)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 4)

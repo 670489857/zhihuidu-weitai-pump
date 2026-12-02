@@ -5,9 +5,10 @@ struct SettingsView: View {
     @EnvironmentObject private var ble: EquilBLEManager
     @State private var showScanner = false
     @State private var showResetAlert = false
+    @State private var showPasswordSheet = false
 
     private var version: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(short) (\(build))"
     }
@@ -47,6 +48,30 @@ struct SettingsView: View {
                             Text(name).foregroundStyle(.secondary)
                         }
                     }
+                    HStack {
+                        Text("配对状态")
+                        Spacer()
+                        Text(ble.pairingState.rawValue)
+                            .foregroundStyle(ble.pairingState == .paired ? Color.green : Color.secondary)
+                    }
+                    HStack {
+                        Text("配对密码")
+                        Spacer()
+                        Text(ble.hasStoredPassword ? "已设置（6 位）" : "未设置")
+                            .foregroundStyle(ble.hasStoredPassword ? AppTheme.accent : Color.secondary)
+                    }
+                    Button {
+                        showPasswordSheet = true
+                    } label: {
+                        Label(ble.hasStoredPassword ? "修改配对密码" : "设置配对密码", systemImage: "key")
+                    }
+                    if ble.hasStoredPassword {
+                        Button(role: .destructive) {
+                            ble.clearStoredPassword()
+                        } label: {
+                            Text("清除本机配对密码")
+                        }
+                    }
                     Button {
                         showScanner = true
                     } label: {
@@ -59,6 +84,10 @@ struct SettingsView: View {
                             Text("断开连接")
                         }
                     }
+                } header: {
+                    Text("泵与连接")
+                } footer: {
+                    Text("配对密码为 6 位数字，不能是 000000。清除只影响本机保存，泵端解绑需写入密码 0。")
                 }
 
                 Section("科研工具") {
@@ -96,6 +125,11 @@ struct SettingsView: View {
             .navigationTitle("设置")
             .sheet(isPresented: $showScanner) {
                 ScanView().environmentObject(ble)
+            }
+            .sheet(isPresented: $showPasswordSheet) {
+                PairingSheet(deviceName: ble.connectedName ?? "微泰泵") { password in
+                    ble.updateStoredPassword(password)
+                }
             }
             .alert("恢复演示数据？", isPresented: $showResetAlert) {
                 Button("取消", role: .cancel) {}
@@ -163,7 +197,7 @@ struct AboutView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("微泰科研泵")
                             .font(.title3.bold())
-                        Text("iOS 独立客户端 · v0.1")
+                        Text("iOS 独立客户端 · v0.2")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Text("面向微泰贴敷式胰岛素泵（科研版）的移动端研究工具。")
@@ -176,6 +210,7 @@ struct AboutView: View {
                     SectionTitle(text: "当前实现")
                     VStack(alignment: .leading, spacing: 10) {
                         bullet("BLE 扫描（设备名含 Equil）、连接、GATT 发现与通知订阅")
+                        bullet("6 位配对密码录入、校验与 Keychain 保存（首次配对可自定义）")
                         bullet(EquilProtocolStatus.transport)
                         bullet(EquilProtocolStatus.frame)
                         bullet(EquilProtocolStatus.commands)
@@ -186,7 +221,7 @@ struct AboutView: View {
                 Card {
                     SectionTitle(text: "安全边界")
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("v0.1 为只读版本：不发送基础率、大剂量、临时基础率、排气、回退等任何输注或执行指令。")
+                        Text("v0.2 仍为只读版本：不发送基础率、大剂量、临时基础率、排气、回退等任何输注或执行指令。")
                         Text("本应用仅用于科研与工程验证，不构成医疗器械，不用于临床诊疗或患者自我管理。")
                         Text("如接入真实泵，请先在台架环境验证帧层、校验和与命令语义，并保留泵端物理急停手段。")
                     }

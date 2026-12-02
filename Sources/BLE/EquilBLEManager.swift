@@ -10,6 +10,27 @@ enum PumpLinkState: String {
     case failed = "连接失败"
 }
 
+enum PairingState: String {
+    case unpaired = "未配对"
+    case linkReady = "链路已建立"
+    case awaitingPump = "等待泵鉴权"
+    case paired = "已配对"
+}
+
+struct PairingStep: Identifiable {
+    enum Status {
+        case todo
+        case doing
+        case done
+        case blocked
+    }
+
+    var id: String { title }
+    let title: String
+    let detail: String
+    let status: Status
+}
+
 struct DiscoveredDevice: Identifiable, Equatable {
     let id: UUID
     var name: String
@@ -33,7 +54,26 @@ final class EquilBLEManager: NSObject, ObservableObject {
     @Published var bluetoothStateText = "初始化"
     @Published var connectedName: String?
     @Published var notifyReady = false
+    @Published var pairingState: PairingState = .unpaired
+    @Published var hasStoredPassword = PairingStore.shared.hasPassword
     @Published var log: [String] = []
+
+    private(set) var activePassword: String?
+
+    var pairingSteps: [PairingStep] {
+        let hasPassword = activePassword != nil || hasStoredPassword
+        let connected = linkState == .connected
+        return [
+            PairingStep(title: "蓝牙连接", detail: connected ? "已连接 \(connectedName ?? "泵")" : "等待连接",
+                        status: connected ? .done : .todo),
+            PairingStep(title: "数据通道", detail: notifyReady ? "通知已订阅" : "等待订阅",
+                        status: notifyReady ? .done : .todo),
+            PairingStep(title: "配对密码", detail: hasPassword ? "已保存 6 位密码" : "尚未设置",
+                        status: hasPassword ? .done : .todo),
+            PairingStep(title: "泵鉴权", detail: "写入密码并校验泵返回",
+                        status: pairingState == .paired ? .done : (notifyReady && hasPassword ? .blocked : .todo))
+        ]
+    }
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
@@ -69,15 +109,48 @@ final class EquilBLEManager: NSObject, ObservableObject {
         appendLog("停止扫描")
     }
 
-    func connect(_ device: DiscoveredDevice) {
+    func connect(_ device: DiscoveredDevice, password: String? = nil) {
         guard let peripheral = peripherals[device.id] else { return }
+        if let password = password {
+            if PairingStore.shared.save(password) {
+                activePassword = password
+                hasStoredPassword = true
+                appendLog("配对密码已保存（6 位）")
+            } else {
+                appendLog("配对密码保存失败：格式不合法")
+            }
+        } else if let stored = PairingStore.shared.password {
+            activePassword = stored
+            hasStoredPassword = true
+            appendLog("使用已保存的配对密码")
+        }
         central.stopScan()
         isScanning = false
         activePeripheral = peripheral
         peripheral.delegate = self
         linkState = .connecting
+        pairingState = .unpaired
         appendLog("连接 \(device.name) …")
         central.connect(peripheral, options: nil)
+    }
+
+    func updateStoredPassword(_ password: String) -> Bool {
+        guard PairingStore.shared.save(password) else { return false }
+        activePassword = password
+        hasStoredPassword = true
+        if notifyReady {
+            pairingState = .awaitingPump
+        }
+        appendLog("配对密码已更新（6 位）")
+        return true
+    }
+
+    func clearStoredPassword() {
+        PairingStore.shared.clear()
+        activePassword = nil
+        hasStoredPassword = false
+        pairingState = notifyReady ? .linkReady : .unpaired
+        appendLog("已清除本机保存的配对密码")
     }
 
     func disconnect() {
@@ -99,6 +172,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         notifyReady = false
         writeCharacteristic = nil
         activePeripheral = nil
+        pairingState = .unpaired
     }
 
     private func appendLog(_ text: String) {
@@ -163,6 +237,7 @@ extension EquilBLEManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         linkState = .connected
         connectedName = peripheral.name
+        pairingState = .linkReady
         appendLog("已连接 \(peripheral.name ?? "设备")，开始发现服务")
         peripheral.discoverServices(nil)
     }
@@ -221,6 +296,13 @@ extension EquilBLEManager: CBPeripheralDelegate {
             return
         }
         appendLog("已订阅 \(characteristic.uuid.uuidString)")
+        if let password = activePassword {
+            pairingState = .awaitingPump
+            appendLog("配对密码已就绪：\(password.count) 位（等待泵鉴权）")
+        } else {
+            pairingState = .linkReady
+            appendLog("尚未设置配对密码")
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral,

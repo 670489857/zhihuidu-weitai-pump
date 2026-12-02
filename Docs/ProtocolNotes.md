@@ -68,3 +68,18 @@ struct {
 - 真机抓包校准。
 
 在这些完成之前，iOS 端不发送任何写入，避免对泵产生不可预期行为。
+
+## 配对语义（从 APK 反编译确认）
+
+Android 端没有对 Equil 做系统 BLE 绑定（全 dex 只有 DanaRS 调用 removeBond）。配对密码是应用层命令：
+
+- 密码为 6 位十进制数字，不能是 `000000`。
+- `PwdUtils.decode`：逐位按十六进制左移 4 位拼成 int，`123456` → `0x123456`。
+- `EquilPump.bind(device, pwd, isClearPwd)`：
+  - `clearPwd == true` → `controller.setPassword(device, 0)`，即解绑；
+  - 泵 `EntityDevice.model == 0`（新泵/未设密码）→ `setPassword(device, pwd)` 写入；
+  - 否则要求 `model == pwd`，不一致报「绑定过程中：密码有误」。
+- `PresenterSystem.setModel` → `device.setModel(model)` + `EntityMessage(9, address, 0, 0, 0, 1, 0, device.toByteArray())`。
+- `PresenterSystem.queryDevice` 先 `EntityMessage(9, address, 0, 0, 0, 2, 0, EntityNumber(0,0).toByteArray())`，收到 `sourcePort == 0 && parameter == 0` 的通知后回传 `EVENT_ON_QUERY_SUCCESS`。
+
+iOS v0.2 已实现密码录入、校验与 Keychain 保存；**尚未实现把密码写入泵**，因为 `LibFrame_Pack` + `DevComm_Send` 的 10 字节头、分片、序号与校验仍未完全还原。当前连接后状态为「等待泵鉴权」，不会显示已配对。

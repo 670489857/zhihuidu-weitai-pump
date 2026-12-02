@@ -76,8 +76,8 @@ enum EquilFrameCodec {
 
 /// 通信层状态说明，用于「关于」页展示当前实现边界。
 enum EquilProtocolStatus {
-    static let summary = "BLE 扫描 / 连接 / 通知订阅已实现；帧层与命令层尚未真机校准，v0.1 不发送任何输注指令。"
+    static let summary = "BLE 扫描 / 连接 / 通知订阅与配对密码录入已实现；帧层尚未真机校准，v0.2 不发送任何输注指令。"
     static let transport = "传输：CoreBluetooth，服务 F000/FFE0，特征 F001/FFE1"
     static let frame = "帧层：LibFrame_Pack 逆向草稿（长度重复 + 递增转义）"
-    static let commands = "命令层：待移植 Android SDK 的 EntityMessage / Presenter 语义"
+    static let commands = "命令层：待移植 Android SDK 的 EntityMessage / Presenter 语义；配对写入尚未接通"
 }
