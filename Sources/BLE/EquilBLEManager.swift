@@ -378,7 +378,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         bolusTimeoutWorkItem?.cancel()
         bolusCompletion = nil
         bolusDeliveryState = .failed(reason)
-        completion(.failure(reason))
+        completion(.failure(BolusDeliveryError(message: reason)))
     }
 
     // MARK: - Pairing
