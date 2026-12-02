@@ -8,7 +8,6 @@ struct ZhihuiduWeitaiPumpApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(ble)
-                .preferredColorScheme(.dark)
                 .tint(AppTheme.accent)
         }
     }

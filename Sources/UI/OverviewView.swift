@@ -2,214 +2,204 @@ import SwiftUI
 
 struct OverviewView: View {
     @EnvironmentObject private var ble: EquilBLEManager
-    @State private var showScanner = false
+    @State private var showPairWizard = false
+    @State private var showSettings = false
+    @State private var showLog = false
+    @State private var showAbout = false
 
-    private var statusColor: Color {
-        switch ble.linkState {
-        case .connected: return .green
-        case .connecting, .scanning: return AppTheme.warning
-        case .failed: return .red
-        case .idle: return .gray
-        }
-    }
+    private var isPaired: Bool { ble.pairingState == .paired }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    linkCard
-                    if ble.linkState == .connected {
-                        pairingCard
-                    }
-                    deviceCard
-                    eventCard
-                    disclaimer
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .background(AppTheme.background.ignoresSafeArea())
-            .navigationTitle("概览")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        showScanner = true
-                    } label: {
-                        Image(systemName: "dot.radiowaves.left.and.right")
-                    }
-                }
-            }
-            .sheet(isPresented: $showScanner) {
-                ScanView()
-                    .environmentObject(ble)
-            }
-        }
-    }
-
-    private var linkCard: some View {
-        Card {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(statusColor.opacity(0.16))
-                        .frame(width: 44, height: 44)
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 10, height: 10)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("微泰贴泵 · 科研版")
-                        .font(.headline)
-                    Text(ble.linkState == .connected ? ble.pairingState.rawValue : ble.linkState.rawValue)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(ble.linkState == .connected ? "断开" : "连接") {
-                    if ble.linkState == .connected {
-                        ble.disconnect()
-                    } else {
-                        showScanner = true
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-            }
-            if ble.linkState == .connected {
-                Divider().padding(.vertical, 10)
-                InfoRow(label: "设备", value: ble.connectedName ?? "—")
-                InfoRow(label: "通知订阅", value: ble.notifyReady ? "已订阅" : "等待中",
-                        valueColor: ble.notifyReady ? .green : AppTheme.warning)
-            }
-        }
-    }
-
-    private var pairingCard: some View {
-        Card {
-            HStack {
-                SectionTitle(text: "配对流程")
-                Spacer()
-                Text(ble.pairingState.rawValue)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill((ble.pairingState == .paired ? Color.green : AppTheme.warning).opacity(0.15))
-                    )
-                    .foregroundStyle(ble.pairingState == .paired ? .green : AppTheme.warning)
-            }
-
+        ScrollView {
             VStack(spacing: 12) {
-                ForEach(ble.pairingSteps) { step in
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: icon(for: step.status))
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(color(for: step.status))
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(step.title)
-                                .font(.subheadline.weight(.medium))
-                            Text(step.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
+                if let banner = bannerText {
+                    bannerView(banner.text, tone: banner.tone)
+                }
+
+                infoTable
+
+                PumpIllustration()
+
+                actionTiles
+
+                if !isPaired {
+                    Text("请选择「配对 EQUIL」开始添加 Equil 泵。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 4)
                 }
             }
-            .padding(.top, 12)
-
-            if ble.pairingState == .failed {
-                Text(ble.pairingDetail)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.warning)
-                    .padding(.top, 12)
-            }
-        }
-    }
-
-    private func icon(for status: PairingStep.Status) -> String {
-        switch status {
-        case .done: return "checkmark.circle.fill"
-        case .doing: return "clock.fill"
-        case .blocked: return "exclamationmark.triangle.fill"
-        case .todo: return "circle"
-        }
-    }
-
-    private func color(for status: PairingStep.Status) -> Color {
-        switch status {
-        case .done: return AppTheme.accent
-        case .doing: return AppTheme.warning
-        case .blocked: return AppTheme.warning
-        case .todo: return .gray
-        }
-    }
-
-    private var deviceCard: some View {
-        Card {
-            HStack {
-                SectionTitle(text: "泵信息")
-                Spacer()
-                Text(ble.deviceInfo == nil ? "未读取" : "已读取")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill((ble.deviceInfo == nil ? Color.gray : Color.green).opacity(0.15))
-                    )
-                    .foregroundStyle(ble.deviceInfo == nil ? Color.secondary : Color.green)
-            }
-
-            if let info = ble.deviceInfo {
-                VStack(spacing: 10) {
-                    InfoRow(label: "设备 ID", value: hexID(info.id))
-                    InfoRow(label: "固件版本", value: "\(info.version)")
-                    InfoRow(label: "容量", value: "\(info.capacity)")
-                    InfoRow(label: "泵端密码", value: info.model == 0 ? "未设置" : "已设置",
-                            valueColor: info.model == 0 ? AppTheme.warning : .green)
-                }
-                .padding(.top, 12)
-            } else {
-                Text(ble.linkState == .connected ? "等待泵返回设备信息…" : "连接并配对后显示泵返回的设备信息。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 10)
-            }
-        }
-    }
-
-    private var eventCard: some View {
-        Card {
-            SectionTitle(text: "通信事件")
-            if ble.log.isEmpty {
-                Text("暂无事件。点击右上角扫描并连接泵。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 10)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(ble.log.prefix(4), id: \.self) { line in
-                        Text(line)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.top, 10)
-            }
-        }
-    }
-
-    private var disclaimer: some View {
-        Text("科研用途 · v0.2 仅配对：不发送基础率、大剂量或临时基础率指令。请勿用于临床诊疗。")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 14)
             .padding(.top, 4)
+            .padding(.bottom, 18)
+        }
+        .background(AppTheme.background)
+        .sheet(isPresented: $showPairWizard) {
+            PairWizardView()
+                .environmentObject(ble)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .environmentObject(ble)
+        }
+        .sheet(isPresented: $showLog) {
+            NavigationStack {
+                LogView()
+                    .environmentObject(ble)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("关闭") { showLog = false }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showAbout) {
+            NavigationStack {
+                AboutView()
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("关闭") { showAbout = false }
+                        }
+                    }
+            }
+        }
     }
 
-    private func hexID(_ bytes: [UInt8]) -> String {
-        bytes.map { String(format: "%02X", $0) }.joined()
+    // MARK: - 状态横幅
+
+    private var bannerText: (text: String, tone: StatusTone)? {
+        if ble.pairingState == .failed {
+            return (ble.pairingDetail, .critical)
+        }
+        if !ble.hasStoredPassword {
+            return ("还没设置配对密码。点下面「配对 EQUIL」，扫描附近的泵并选中，再输入 6 位配对密码。", .warning)
+        }
+        if ble.linkState != .connected {
+            return ("还没连接泵。点下面「配对 EQUIL」，扫描附近的泵并选中。", .warning)
+        }
+        if !isPaired {
+            return ("已连接 \(ble.connectedName ?? "泵")，等待配对完成。", .warning)
+        }
+        return nil
+    }
+
+    private func bannerView(_ text: String, tone: StatusTone) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: tone.symbol)
+                .font(.footnote)
+                .foregroundStyle(tone.foreground)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(tone == .critical ? Color.red : (tone == .warning ? Color.orange : Color.primary))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tone.background)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - 信息表
+
+    private struct Row {
+        let label: String
+        let value: String
+        let color: Color
+    }
+
+    private var rows: [Row] {
+        [
+            Row(label: "序列号", value: serialText, color: .primary),
+            Row(label: "固件版本", value: ble.deviceInfo.map { "\($0.version)" } ?? "—", color: .primary),
+            Row(label: "运行模式", value: isPaired ? "已配对" : "—", color: isPaired ? .green : .primary),
+            Row(label: "最后连接", value: lastConnectedText, color: .primary),
+            Row(label: "电池", value: "—", color: .primary),
+            Row(label: "胰岛素储药器", value: "—", color: .primary),
+            Row(label: "基础速率", value: "—", color: .primary),
+            Row(label: "临时基础速率", value: "—", color: .primary),
+            Row(label: "总输送量", value: "—", color: .primary),
+            Row(label: "最后一次注射", value: "—", color: .primary)
+        ]
+    }
+
+    private var infoTable: some View {
+        let items = rows
+        return GeometryReader { geo in
+            let labelWidth = (geo.size.width * 0.40).rounded()
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, row in
+                    OverviewTableRow(label: row.label,
+                                     value: row.value,
+                                     valueColor: row.color,
+                                     labelWidth: labelWidth,
+                                     showsBottomLine: index < items.count - 1)
+                }
+            }
+        }
+        .frame(height: OverviewTableRow.height * CGFloat(items.count))
+        .background(AppTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.corner, style: .continuous))
+    }
+
+    private var serialText: String {
+        if let info = ble.deviceInfo {
+            return info.id.map { String(format: "%02X", $0) }.joined()
+        }
+        if let name = ble.connectedName {
+            let parts = name.split(separator: "-").map { $0.trimmingCharacters(in: .whitespaces) }
+            if let last = parts.last, !last.isEmpty {
+                return last
+            }
+        }
+        return "—"
+    }
+
+    private var lastConnectedText: String {
+        guard let date = ble.lastConnectedAt else { return "—" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
+    // MARK: - 动作方格
+
+    @ViewBuilder
+    private var actionTiles: some View {
+        if isPaired {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                      spacing: 10) {
+                TileAction(title: "重新配对", systemImage: "link", tint: .orange) {
+                    showPairWizard = true
+                }
+                TileAction(title: "刷新", systemImage: "arrow.clockwise", tint: AppTheme.accent) {
+                    ble.refreshDeviceInfo()
+                }
+                TileAction(title: "设置", systemImage: "gearshape", tint: AppTheme.accent) {
+                    showSettings = true
+                }
+                TileAction(title: "通信日志", systemImage: "clock.arrow.circlepath", tint: AppTheme.accent) {
+                    showLog = true
+                }
+                TileAction(title: "断开", systemImage: "xmark.circle", tint: .red) {
+                    ble.disconnect()
+                }
+                TileAction(title: "关于", systemImage: "info.circle", tint: AppTheme.accent) {
+                    showAbout = true
+                }
+            }
+        } else {
+            HStack(spacing: 10) {
+                TileAction(title: "配对 EQUIL", systemImage: "link", tint: .orange) {
+                    showPairWizard = true
+                }
+                TileAction(title: "设置", systemImage: "gearshape", tint: .green) {
+                    showSettings = true
+                }
+            }
+        }
     }
 }

@@ -2,13 +2,10 @@ import SwiftUI
 
 struct RootView: View {
     var body: some View {
-        TabView {
+        NavigationStack {
             OverviewView()
-                .tabItem { Label("概览", systemImage: "house.fill") }
-
-            SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                .navigationTitle("Equil 泵")
+                .navigationBarTitleDisplayMode(.inline)
         }
-        .background(AppTheme.background)
     }
 }

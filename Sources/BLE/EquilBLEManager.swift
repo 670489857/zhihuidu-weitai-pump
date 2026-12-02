@@ -60,6 +60,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     @Published var pairingState: PairingState = .unpaired
     @Published var pairingDetail = "尚未开始配对"
     @Published var hasStoredPassword = PairingStore.shared.hasPassword
+    @Published var lastConnectedAt: Date?
     @Published var log: [String] = []
 
     private(set) var activePassword: String?
@@ -161,6 +162,12 @@ final class EquilBLEManager: NSObject, ObservableObject {
             appendLog("使用已保存的配对密码")
         }
 
+        if linkState == .connected, activePeripheral?.identifier == device.id {
+            appendLog("已连接，重新发起配对")
+            retryPairing()
+            return
+        }
+
         central.stopScan()
         isScanning = false
         activePeripheral = peripheral
@@ -208,6 +215,27 @@ final class EquilBLEManager: NSObject, ObservableObject {
         }
         central.cancelPeripheralConnection(peripheral)
         appendLog("请求断开连接")
+    }
+
+    /// 只回读设备信息，不写密码。
+    func refreshDeviceInfo() {
+        guard linkState == .connected, notifyReady, activePassword != nil else { return }
+        isPairingBusy = false
+        deviceInfo = nil
+        queryDevice()
+    }
+
+    /// 已连接状态下重新走一遍查询/写入/回读，用于改密码后重试或刷新设备信息。
+    func retryPairing() {
+        guard linkState == .connected, notifyReady else {
+            appendLog("重试配对失败：数据通道未就绪")
+            return
+        }
+        isPairingBusy = false
+        deviceInfo = nil
+        pairingState = .linkReady
+        pairingDetail = "准备重新配对"
+        startPairingIfPossible()
     }
 
     func clearLog() {
@@ -526,6 +554,7 @@ extension EquilBLEManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         linkState = .connected
         connectedName = peripheral.name
+        lastConnectedAt = Date()
         pairingState = .linkReady
         pairingDetail = activePassword == nil ? "尚未设置配对密码" : "正在建立数据通道…"
         appendLog("已连接 \(peripheral.name ?? "设备")，开始发现服务")
