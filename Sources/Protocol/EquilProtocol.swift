@@ -166,8 +166,9 @@ enum EquilDevComm {
         let control: UInt8
         let sourcePort: UInt8?
         let targetPort: UInt8?
-        let acknowledgement: UInt16
+        let acknowledgement: [UInt8]
         let checksum: UInt16?
+        let checksumBytes: [UInt8]?
         let data: [UInt8]
 
         var isEnding: Bool { (control & 0x80) != 0 }
@@ -180,13 +181,15 @@ enum EquilDevComm {
     static func makePackets(payload: [UInt8],
                             sourcePort: UInt8,
                             targetPort: UInt8,
+                            acknowledgement: [UInt8],
                             mode: UInt8,
                             identity: UInt8) -> [[UInt8]] {
         guard !payload.isEmpty else { return [] }
 
         let count = max(1, (payload.count + 6 + nextDataLength - 1) / nextDataLength)
 
-        var checksumInput: [UInt8] = [sourcePort, targetPort, 0, 0]
+        var checksumInput: [UInt8] = [sourcePort, targetPort]
+        checksumInput.append(contentsOf: acknowledgement)
         checksumInput.append(contentsOf: payload)
         let checksum = EquilCRC.crc16(checksumInput)
 
@@ -208,8 +211,9 @@ enum EquilDevComm {
 
             var header: [UInt8] = [0, 0, length, offset, control, 0]
             if index == 0 {
-                header.append(contentsOf: [sourcePort, targetPort, 0, 0,
-                                           UInt8(checksum & 0xFF), UInt8((checksum >> 8) & 0xFF)])
+                header.append(contentsOf: [sourcePort, targetPort,
+                                           acknowledgement[0], acknowledgement[1],
+                                           UInt8((checksum >> 8) & 0xFF), UInt8(checksum & 0xFF)])
             }
             header[5] = EquilCRC.crc8(Array(header[0..<5]))
 
@@ -231,14 +235,16 @@ enum EquilDevComm {
 
         var sourcePort: UInt8?
         var targetPort: UInt8?
-        var acknowledgement: UInt16 = 0
+        var acknowledgement: [UInt8] = [0, 0]
         var checksum: UInt16?
+        var checksumBytes: [UInt8]?
 
         if isFirst {
             sourcePort = packet[6]
             targetPort = packet[7]
-            acknowledgement = UInt16(packet[8]) | (UInt16(packet[9]) << 8)
-            checksum = UInt16(packet[10]) | (UInt16(packet[11]) << 8)
+            acknowledgement = [packet[8], packet[9]]
+            checksumBytes = [packet[10], packet[11]]
+            checksum = (UInt16(packet[10]) << 8) | UInt16(packet[11])
         }
 
         let dataStart = isFirst ? firstHeaderLength : nextHeaderLength
@@ -253,6 +259,7 @@ enum EquilDevComm {
             targetPort: targetPort,
             acknowledgement: acknowledgement,
             checksum: checksum,
+            checksumBytes: checksumBytes,
             data: Array(packet[dataStart..<length])
         )
     }

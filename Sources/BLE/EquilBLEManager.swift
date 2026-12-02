@@ -107,6 +107,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var rxSourcePort: UInt8 = 0
     private var rxTargetPort: UInt8 = 0
     private var rxChecksum: UInt16 = 0
+    private var rxChecksumBytes: [UInt8] = [0, 0]
+    private var lastAckBytes: [UInt8] = [0, 0]
 
     private var commandIdentity: UInt8 = 0
     private var isPairingBusy = false
@@ -340,6 +342,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         let packets = EquilDevComm.makePackets(payload: payload,
                                                sourcePort: sourcePort,
                                                targetPort: targetPort,
+                                               acknowledgement: lastAckBytes,
                                                mode: mode,
                                                identity: commandIdentity)
         commandIdentity = (commandIdentity + 1) & 0x3F
@@ -390,6 +393,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
             rxSourcePort = packet.sourcePort ?? 0
             rxTargetPort = packet.targetPort ?? 0
             rxChecksum = packet.checksum ?? 0
+            rxChecksumBytes = packet.checksumBytes ?? [0, 0]
         } else {
             let expected = rxOffset + rxLength - 6
             guard Int(packet.offset) == expected else {
@@ -414,6 +418,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         }
 
         let payload = rxPayload
+        lastAckBytes = rxChecksumBytes
         resetReceiveBuffer()
 
         guard payload.count >= 2 else { return }
@@ -432,6 +437,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         rxOffset = -1
         rxLength = 0
         rxChecksum = 0
+        rxChecksumBytes = [0, 0]
     }
 
     private func resetLink() {
@@ -447,6 +453,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         rxUnpacker.reset()
         rawBuffer.removeAll()
         resetReceiveBuffer()
+        lastAckBytes = [0, 0]
         confirmWorkItem?.cancel()
         timeoutWorkItem?.cancel()
         pairingStartWorkItem?.cancel()
