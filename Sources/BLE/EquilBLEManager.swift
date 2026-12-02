@@ -350,7 +350,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         for packet in packets {
             let framed = frameEnabled ? EquilFrameCodec.pack(packet) : packet
             let type: CBCharacteristicWriteType =
-                characteristic.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+                characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
             peripheral.writeValue(Data(framed), for: characteristic, type: type)
             appendLog("TX \(framed.count)B \(hex(framed))")
         }
