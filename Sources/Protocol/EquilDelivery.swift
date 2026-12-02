@@ -1,5 +1,18 @@
 import Foundation
 
+/// 大剂量下发失败原因。支持字符串字面量，便于在状态机里直接写 `.failure("…")`。
+struct BolusDeliveryError: Error, ExpressibleByStringLiteral, Equatable {
+    let message: String
+
+    init(message: String) {
+        self.message = message
+    }
+
+    init(stringLiteral value: String) {
+        self.message = value
+    }
+}
+
 /// 一条待发送的 EntityMessage。
 /// 与 `EquilBLEManager.sendCommand` 的参数一一对应：
 /// payload = [operation, parameter] + data。

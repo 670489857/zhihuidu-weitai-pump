@@ -210,9 +210,9 @@ struct BolusConfirmView: View {
                 outcome = .success(dryRun
                                    ? "干跑完成：命令已生成并写入通信日志，未发送到泵。"
                                    : "泵已回执，大剂量命令已下发。")
-            case .failure(let message):
-                store.update(id: id, status: .failed, note: message)
-                outcome = .failure("下发失败：\(message)")
+            case .failure(let error):
+                store.update(id: id, status: .failed, note: error.message)
+                outcome = .failure("下发失败：\(error.message)")
             }
         }
     }

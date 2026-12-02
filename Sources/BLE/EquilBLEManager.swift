@@ -142,7 +142,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var confirmWorkItem: DispatchWorkItem?
     private var timeoutWorkItem: DispatchWorkItem?
     private var pairingStartWorkItem: DispatchWorkItem?
-    private var bolusCompletion: ((Result<Void, String>) -> Void)?
+    private var bolusCompletion: ((Result<Void, BolusDeliveryError>) -> Void)?
     private var bolusTimeoutWorkItem: DispatchWorkItem?
 
     override init() {
@@ -281,7 +281,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     ///   首次真机联调请先干跑核对。
     func submitBolus(_ plan: BolusPlan,
                      dryRun: Bool,
-                     completion: @escaping (Result<Void, String>) -> Void) {
+                     completion: @escaping (Result<Void, BolusDeliveryError>) -> Void) {
         guard linkState == .connected else {
             completion(.failure("蓝牙未连接"))
             return
@@ -326,7 +326,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     }
 
     /// 停止大剂量 / 取消扩展段。同样遵循干跑开关。
-    func stopBolus(dryRun: Bool, completion: @escaping (Result<Void, String>) -> Void) {
+    func stopBolus(dryRun: Bool, completion: @escaping (Result<Void, BolusDeliveryError>) -> Void) {
         guard linkState == .connected, pairingState == .paired else {
             completion(.failure("泵未连接或未配对"))
             return
