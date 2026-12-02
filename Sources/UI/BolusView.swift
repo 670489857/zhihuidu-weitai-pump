@@ -160,20 +160,20 @@ struct BolusView: View {
                 CardTitle(title: "大剂量速度")
 
                 HStack(spacing: 10) {
-                    Text(profile.speed.title)
+                    Text(profile.bolusRateText)
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(AppTheme.accent)
                         .padding(.horizontal, 12)
                         .frame(height: 34)
                         .background(AppTheme.accent.opacity(0.14))
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    Text(profile.speed.detail)
+                    Text(String(format: "1 U 约 %.0f 秒", profile.secondsPerUnit))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 }
 
-                Text("在「设置 → 大剂量速度」里修改。")
+                Text("在「设置 → 大剂量输注速率」里修改。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }

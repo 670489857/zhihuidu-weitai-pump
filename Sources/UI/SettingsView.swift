@@ -72,9 +72,8 @@ struct SettingsView: View {
             maxBolusText = String(format: "%.2f", bolus.profile.safeMaxBolus)
             maxBasalText = String(format: "%.2f", bolus.profile.safeMaxBasalRate)
             lowReservoirText = String(format: "%.0f", bolus.lowReservoirThreshold)
-            if ble.linkState == .connected, ble.pairingState == .paired, ble.pumpSettings == nil {
-                ble.readPumpSettings()
-                ble.readPumpAlarm()
+            if ble.linkState == .connected, ble.pairingState == .paired {
+                ble.readAllPumpParameters()
             }
         }
         .sheet(isPresented: $showPairWizard) {
@@ -553,9 +552,9 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("暂未实现，待验证：只用于界面预估，不写入泵。")
+                Text("已接入泵端 param 10，并计入 ProfileBolus 的 interval0；点右上角「写入」下发，默认干跑。")
                     .font(.system(size: 12))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
 
                 Text(String(format: "按当前速率：1 U 约 %.0f 秒，0.05 U 约 %.0f 秒。", bolus.profile.secondsPerUnit, max(1, 0.05 * bolus.profile.secondsPerUnit)))
                     .font(.system(size: 12))
@@ -715,6 +714,7 @@ struct SettingsView: View {
         _ = ble.writePumpSettings(lowReservoirUnits: bolus.lowReservoirThreshold,
                                   maxBolusUnits: bolus.profile.safeMaxBolus,
                                   maxBasalUnits: bolus.profile.safeMaxBasalRate,
+                                  bolusRateUnitsPerMinute: bolus.profile.bolusRate,
                                   alarmRaw: bolus.alarmStyle.pumpValue,
                                   dryRun: !bolus.liveDeliveryEnabled)
     }
@@ -745,10 +745,15 @@ struct SettingsView: View {
                         .foregroundStyle(.orange)
                 }
 
+                if ble.pumpSettings != nil {
+                    Text("泵上大剂量速率：\(EquilBolusRate.text(forRatio: ble.pumpBolusRatioRaw))（ratio \(ble.pumpBolusRatioRaw)）")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
                 HStack {
                     Button("读取泵参数") {
-                        ble.readPumpSettings()
-                        ble.readPumpAlarm()
+                        ble.readAllPumpParameters()
                     }
                     .font(.system(size: 13, weight: .medium))
                     .buttonStyle(.plain)
@@ -764,7 +769,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("写入会改低药量阈值、最大大剂量、最大基础率和提示音；其余字段沿用刚回读的值，不会整体覆盖。默认干跑，打开真实下发后才会写泵。")
+                Text("写入会改低药量阈值、最大大剂量、最大基础率、大剂量速率和提示音；其余字段沿用刚回读的值，不会整体覆盖。默认干跑，打开真实下发后才会写泵。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }

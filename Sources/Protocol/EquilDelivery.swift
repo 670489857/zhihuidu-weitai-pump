@@ -31,79 +31,121 @@ struct EquilCommand {
     }
 }
 
+/// 大剂量速率到泵端 `bolusRatio`（param 10）的映射。
+/// 科研版 SDK 以 0.05 U/s 为基准，ratio=2 时约 1.5 U/min，ratio=1 时约 3 U/min。
+enum EquilBolusRate {
+    static let fastUnitsPerMinute = 3.0
+    static let slowUnitsPerMinute = 1.5
+
+    static func ratio(forUnitsPerMinute rate: Double) -> Int32 {
+        rate <= (fastUnitsPerMinute + slowUnitsPerMinute) / 2 ? 2 : 1
+    }
+
+    static func unitsPerMinute(forRatio ratio: Int32) -> Double {
+        fastUnitsPerMinute / Double(max(1, min(Int(ratio), 6)))
+    }
+
+    static func text(forRatio ratio: Int32) -> String {
+        let rate = unitsPerMinute(forRatio: ratio)
+        if abs(rate.rounded() - rate) < 0.01 {
+            return String(format: "%.0f U/min", rate)
+        }
+        return String(format: "%.1f U/min", rate)
+    }
+}
+
 /// 输注命令编码。
 ///
-/// 本仓库的 SDK 层此前只接入过 `PresenterSystem` 的两条命令
-/// （查询 device：op=2/param=0；写 model：op=1/param=0）。
-/// 大剂量属于 `PresenterDelivery`，仓库内没有附带厂商 Delivery 常量表，
-/// 因此下面这套 op/param/字段布局是**按 EntityMessage 约定扩展的仓库约定**，
-/// 首次真机联调必须用通信日志逐帧核对，核对通过后才能打开「真实下发」。
+/// 依据科研版 APK 的 `com.microtechmd.library`：
+/// - 大剂量：`PresenterDelivery.setBolusProfile` → `ProfileBolus` 16 字节
+/// - 临时基础率：`PresenterDelivery.setTemporaryProfile` → `ProfileTemporary` 8 字节
+/// - 停止大剂量：16 字节全 0，op=1/param=3
+/// - 取消临时基础率：8 字节全 0，op=1/param=4
+///
+/// 连接与 6 位配对逻辑不在这里，仍由原有配对路径负责。
 enum EquilDeliveryCommand {
-    /// Delivery 参数：0=模式，2=基础率，3=大剂量，4=临时基础率。
-    /// 其中 3 为大剂量，需与厂商 `parameter.Delivery` 常量表核对。
+    /// Delivery 参数：3=大剂量（ProfileBolus），4=临时基础率（ProfileTemporary）。
     static let bolusParameter: UInt8 = 3
-
-    /// Delivery 参数：4=临时基础率。
     static let tempBasalParameter: UInt8 = 4
 
-    /// 大剂量命令：op=1(SET)，param=3。
-    /// data（12 字节，int32 小端）：
-    ///   0..3   立即输注量，单位 0.001 U
-    ///   4..7   扩展输注量，单位 0.001 U
-    ///   8..11  扩展时长，单位分钟
-    static func bolus(_ plan: BolusPlan) -> EquilCommand {
-        var data: [UInt8] = []
-        data.append(contentsOf: int32LE(milliUnits(plan.immediate)))
-        data.append(contentsOf: int32LE(milliUnits(plan.extended)))
-        data.append(contentsOf: int32LE(Int32(max(0, plan.durationMinutes))))
+    /// 大剂量命令：op=1(SET)，param=3，16 字节 `ProfileBolus`。
+    /// 字段：amount0 raw / interval0 秒 / amount1 raw / interval1 秒，小端 int32。
+    /// interval0 按泵端速率折算：1.5 U/min → 40 秒/U，3 U/min → 20 秒/U。
+    static func bolus(_ plan: BolusPlan, bolusRate: Double) -> EquilCommand {
+        let total = Int(milliUnits(plan.total))
+        let extended = Int(milliUnits(plan.extended))
+        let intervalExtended = max(0, plan.durationMinutes) * 60
 
-        return EquilCommand(operation: 1, parameter: bolusParameter, data: data)
-    }
+        // 与 SDK 的 setBolusProfile 相同：总量先向上取整到 25（0.025 U）。
+        let roundedTotal = ((max(0, total) + 24) / 25) * 25
+        let immediateBase = max(0, roundedTotal - max(0, extended))
+        let immediateStep = (immediateBase + 24) / 25
+        let immediateAmount = immediateStep * 25
+        let extendedAmount = max(0, roundedTotal - immediateAmount)
 
-    /// 停止大剂量 / 取消扩展段：op=1，param=3，data 全 0。
-    static func stopBolus() -> EquilCommand {
-        EquilCommand(operation: 1,
-                     parameter: bolusParameter,
-                     data: int32LE(0) + int32LE(0) + int32LE(0))
-    }
-
-    /// 大剂量状态查询：op=2，param=3，data=[0,0,0,0]。
-    static func queryBolus() -> EquilCommand {
-        EquilCommand(operation: 2, parameter: bolusParameter, data: [0, 0, 0, 0])
-    }
-
-    /// 临时基础率：op=1(SET)，param=4。
-    /// data（12 字节，int32 小端）：
-    ///   0..3   模式：0=百分比，1=绝对值
-    ///   4..7   数值：百分比 ×10（0.1%）；绝对值 ×1000（0.001 U/h）
-    ///   8..11  持续时长，单位分钟
-    static func tempBasal(_ plan: TempBasalPlan) -> EquilCommand {
-        let modeValue: Int32 = plan.mode == .percent ? 0 : 1
-        let rawValue: Int32
-        switch plan.mode {
-        case .percent:
-            rawValue = Int32((plan.percent * 10).rounded())
-        case .absolute:
-            rawValue = milliUnits(plan.rate)
+        var interval0 = (immediateAmount + 49) / 50
+        if interval0 > 1 {
+            interval0 *= Int(EquilBolusRate.ratio(forUnitsPerMinute: bolusRate))
+            if (immediateStep * 360000) / (interval0 * 25) <= 11200 {
+                interval0 -= 1
+            }
         }
 
-        let data = int32LE(modeValue)
-            + int32LE(rawValue)
-            + int32LE(Int32(max(0, plan.durationMinutes)))
+        let data = int32LE(rawAmount(immediateAmount))
+            + int32LE(Int32(interval0))
+            + int32LE(rawAmount(extendedAmount))
+            + int32LE(Int32(intervalExtended))
 
-        return EquilCommand(operation: 1, parameter: tempBasalParameter, data: data)
+        return EquilCommand(operation: 1, parameter: bolusParameter, data: data, sourcePort: 4, targetPort: 4)
     }
 
-    /// 取消临时基础率：op=1，param=4，data 全 0。
+    /// 停止大剂量 / 取消扩展段：op=1，param=3，16 字节全 0。
+    static func stopBolus() -> EquilCommand {
+        EquilCommand(operation: 1, parameter: bolusParameter, data: [UInt8](repeating: 0, count: 16), sourcePort: 4, targetPort: 4)
+    }
+
+    /// 大剂量状态查询：op=2，param=3，data 为空。
+    static func queryBolus() -> EquilCommand {
+        EquilCommand(operation: 2, parameter: bolusParameter, data: [], sourcePort: 4, targetPort: 4)
+    }
+
+    /// 临时基础率：op=1(SET)，param=4，8 字节 `ProfileTemporary`。
+    /// 字段：amount raw / interval 秒，小端 int32。
+    /// 绝对值会先按 rate × 秒 / 3600 折算成总量；百分比用 `Int32.min + percent` 标记。
+    static func tempBasal(_ plan: TempBasalPlan) -> EquilCommand {
+        let interval = max(0, plan.durationMinutes) * 60
+        let amount: Int32
+
+        switch plan.mode {
+        case .percent:
+            let percent = max(0, Int32((plan.percent).rounded()))
+            amount = percent > 0 ? Int32.min + percent : 0
+        case .absolute:
+            let rateMilli = max(0, Int((plan.rate * 1000).rounded()))
+            let roundedRate = ((rateMilli + 24) / 25) * 25
+            amount = Int32((roundedRate * interval) / 3600)
+        }
+
+        // ProfileTemporary.setAmount：正数转 raw 时向上取整，负数（百分比标记）原样写入。
+        let raw: Int32
+        if amount >= 0 {
+            raw = Int32((Int(amount) * 4 + 24) / 25)
+        } else {
+            raw = amount
+        }
+
+        let data = int32LE(raw) + int32LE(Int32(interval))
+        return EquilCommand(operation: 1, parameter: tempBasalParameter, data: data, sourcePort: 4, targetPort: 4)
+    }
+
+    /// 取消临时基础率：op=1，param=4，8 字节全 0。
     static func cancelTempBasal() -> EquilCommand {
-        EquilCommand(operation: 1,
-                     parameter: tempBasalParameter,
-                     data: int32LE(0) + int32LE(0) + int32LE(0))
+        EquilCommand(operation: 1, parameter: tempBasalParameter, data: [UInt8](repeating: 0, count: 8), sourcePort: 4, targetPort: 4)
     }
 
-    /// 临时基础率状态查询：op=2，param=4。
+    /// 临时基础率状态查询：op=2，param=4，data 为空。
     static func queryTempBasal() -> EquilCommand {
-        EquilCommand(operation: 2, parameter: tempBasalParameter, data: [0, 0, 0, 0])
+        EquilCommand(operation: 2, parameter: tempBasalParameter, data: [], sourcePort: 4, targetPort: 4)
     }
 
     static func milliUnits(_ units: Double) -> Int32 {
@@ -111,6 +153,14 @@ enum EquilDeliveryCommand {
         if value > Double(Int32.max) { return Int32.max }
         if value < Double(Int32.min) { return Int32.min }
         return Int32(value)
+    }
+
+    /// ProfileBolus / ProfileTemporary 的 raw 换算：raw = value × 4 / 25。
+    static func rawAmount(_ value: Int) -> Int32 {
+        let raw = (value * 4) / 25
+        if raw > Int(Int32.max) { return Int32.max }
+        if raw < Int(Int32.min) { return Int32.min }
+        return Int32(raw)
     }
 
     static func int32LE(_ value: Int32) -> [UInt8] {
@@ -121,5 +171,5 @@ enum EquilDeliveryCommand {
                 UInt8((raw >> 24) & 0xFF)]
     }
 
-    static let caveat = "大剂量：op=1 / param=3 / 12 字节 int32 小端。临时基础率：op=1 / param=4 / 12 字节 int32 小端（模式、数值、分钟）。首次真机联调请先在设置里保持「干跑」，用通信日志核对帧后再打开真实下发。"
+    static let caveat = "大剂量：op=1 / param=3 / ProfileBolus 16 字节（amount0 raw、interval0 秒、amount1 raw、interval1 秒）。临时基础率：op=1 / param=4 / ProfileTemporary 8 字节（amount raw、interval 秒）。首次真机联调请先在设置里保持「干跑」，用通信日志核对帧后再打开真实下发。"
 }

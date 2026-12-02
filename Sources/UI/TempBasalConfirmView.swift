@@ -36,6 +36,7 @@ struct TempBasalConfirmView: View {
             && !isSubmitting
             && outcome == nil
             && plan.durationMinutes > 0
+            && (isDryRun || ble.pumpSettings != nil)
     }
 
     var body: some View {

@@ -36,6 +36,7 @@ struct BolusConfirmView: View {
             && !isSubmitting
             && outcome == nil
             && plan.total > 0
+            && (isDryRun || ble.pumpSettings != nil)
             && store.safetyViolation(for: plan.total) == nil
     }
 
@@ -121,7 +122,7 @@ struct BolusConfirmView: View {
                 } else {
                     InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
                 }
-                InfoRow(label: "速度", value: store.profile.speed.title)
+                InfoRow(label: "速度", value: String(format: "%@ · %.0f 秒/U", store.profile.bolusRateText, store.profile.secondsPerUnit))
                 if let carbs = plan.carbs, carbs > 0 {
                     InfoRow(label: "碳水", value: String(format: "%.0f g", carbs))
                 }
@@ -214,7 +215,7 @@ struct BolusConfirmView: View {
                                  note: dryRun ? "干跑" : "等待泵回执")
         let id = store.insert(record)
 
-        ble.submitBolus(plan, dryRun: dryRun) { result in
+        ble.submitBolus(plan, bolusRate: store.profile.bolusRate, dryRun: dryRun) { result in
             isSubmitting = false
             switch result {
             case .success:

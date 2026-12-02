@@ -90,6 +90,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     @Published private(set) var deviceInfo: EquilDeviceInfo?
     @Published private(set) var pumpSettings: EquilPumpSettingSnapshot?
     @Published private(set) var pumpAlarmRaw: Int32?
+    @Published private(set) var pumpBolusRatioRaw: Int32 = 1
     @Published private(set) var pumpSettingsStatus = "尚未读取泵参数"
     @Published private(set) var isWritingPumpSettings = false
 
@@ -266,29 +267,37 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     // MARK: - 泵端参数（来自科研版 SDK 的 Setting / ParameterDelivery）
 
-    /// 读取泵端 Setting（op=2,param=5）。只读，不改泵状态。
-    func readPumpSettings() {
+    /// 依次读取 Setting（param=5）、大剂量速率（param=10）、提示音（param=11）。
+    /// 三条读命令之间留间隔，避免复用上一包的 ack 字段。
+    func readAllPumpParameters() {
         guard linkState == .connected, notifyReady, pairingState == .paired else { return }
         pumpSettingsStatus = "读取泵参数…"
         sendCommand(operation: 2, parameter: EquilSettingParameter.setting, data: [],
                     sourcePort: 4, targetPort: 4, mode: 0)
         appendLog("SETTING 读取请求 op=2 param=5")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, self.linkState == .connected, self.notifyReady, self.pairingState == .paired else { return }
+            self.sendCommand(operation: 2, parameter: EquilSettingParameter.bolusRatio, data: [],
+                             sourcePort: 4, targetPort: 4, mode: 0)
+            self.appendLog("BOLUS RATIO 读取请求 op=2 param=10")
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
+            guard let self, self.linkState == .connected, self.notifyReady, self.pairingState == .paired else { return }
+            self.sendCommand(operation: 2, parameter: EquilSettingParameter.alarm, data: [],
+                             sourcePort: 4, targetPort: 4, mode: 0)
+            self.appendLog("ALARM 读取请求 op=2 param=11")
+        }
     }
 
-    /// 读取提示音设置（op=2,param=11）。
-    func readPumpAlarm() {
-        guard linkState == .connected, notifyReady, pairingState == .paired else { return }
-        sendCommand(operation: 2, parameter: EquilSettingParameter.alarm, data: [],
-                    sourcePort: 4, targetPort: 4, mode: 0)
-        appendLog("ALARM 读取请求 op=2 param=11")
-    }
-
-    /// 写入低药量阈值、最大大剂量、最大基础率与报警方式。
+    /// 写入低药量阈值、最大大剂量、最大基础率、大剂量速率与报警方式。
     /// 其余 Setting 字段沿用刚读取的快照，避免覆盖泵上的其它配置。
     /// - dryRun 为 true 时只打印 payload，不写 BLE。
     func writePumpSettings(lowReservoirUnits: Double,
                            maxBolusUnits: Double,
                            maxBasalUnits: Double,
+                           bolusRateUnitsPerMinute: Double,
                            alarmRaw: Int,
                            dryRun: Bool) -> Bool {
         guard var snapshot = pumpSettings else {
@@ -301,9 +310,12 @@ final class EquilBLEManager: NSObject, ObservableObject {
         snapshot.bolusLimitRaw = EquilPumpSettingSnapshot.raw(fromUnits: maxBolusUnits)
         snapshot.basalLimitRaw = EquilPumpSettingSnapshot.raw(fromUnits: maxBasalUnits)
         let settingData = snapshot.encoded()
+        let ratio = EquilBolusRate.ratio(forUnitsPerMinute: bolusRateUnitsPerMinute)
+        let ratioData = Self.le32(ratio)
         let alarmData = Self.le32(Int32(clamping: alarmRaw))
 
         appendLog("SETTING payload \(settingData.count)B \(hex(settingData))")
+        appendLog("BOLUS RATIO payload \(ratioData.count)B \(hex(ratioData))（\(EquilBolusRate.text(forRatio: ratio))）")
         appendLog("ALARM payload \(alarmData.count)B \(hex(alarmData))")
 
         guard !dryRun else {
@@ -317,18 +329,22 @@ final class EquilBLEManager: NSObject, ObservableObject {
         sendCommand(operation: 1, parameter: EquilSettingParameter.setting, data: settingData,
                     sourcePort: 4, targetPort: 4, mode: 0)
 
-        // 等第一条的 ACK 回来再发提示音，避免复用上一包的 ack 字段。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
             guard let self else { return }
-            self.sendCommand(operation: 1, parameter: EquilSettingParameter.alarm, data: alarmData,
+            self.sendCommand(operation: 1, parameter: EquilSettingParameter.bolusRatio, data: ratioData,
                              sourcePort: 4, targetPort: 4, mode: 0)
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
                 guard let self else { return }
-                self.isWritingPumpSettings = false
-                self.pumpSettingsStatus = "已发送，等待回读"
-                self.readPumpSettings()
-                self.readPumpAlarm()
+                self.sendCommand(operation: 1, parameter: EquilSettingParameter.alarm, data: alarmData,
+                                 sourcePort: 4, targetPort: 4, mode: 0)
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.90) { [weak self] in
+                    guard let self else { return }
+                    self.isWritingPumpSettings = false
+                    self.pumpSettingsStatus = "已发送，等待回读"
+                    self.readAllPumpParameters()
+                }
             }
         }
         return true
@@ -363,6 +379,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     /// - 实际下发依赖 `EquilDeliveryCommand` 的 op/param/字段布局，
     ///   首次真机联调请先干跑核对。
     func submitBolus(_ plan: BolusPlan,
+                     bolusRate: Double,
                      dryRun: Bool,
                      completion: @escaping (Result<Void, BolusDeliveryError>) -> Void) {
         guard linkState == .connected else {
@@ -382,10 +399,11 @@ final class EquilBLEManager: NSObject, ObservableObject {
             return
         }
 
-        let command = EquilDeliveryCommand.bolus(plan)
+        let command = EquilDeliveryCommand.bolus(plan, bolusRate: bolusRate)
         appendLog("BOLUS \(String(format: "%.2f", plan.total))U "
                   + "立即 \(String(format: "%.2f", plan.immediate))U "
-                  + "扩展 \(String(format: "%.2f", plan.extended))U/\(plan.durationMinutes)min")
+                  + "扩展 \(String(format: "%.2f", plan.extended))U/\(plan.durationMinutes)min "
+                  + "速率 \(String(format: "%.1f", bolusRate))U/min")
         appendLog("BOLUS payload \(command.payloadHex)")
 
         guard !dryRun else {
@@ -663,15 +681,14 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     private func completePairing() {
         isPairingBusy = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.readPumpSettings()
-            self?.readPumpAlarm()
-        }
         confirmWorkItem?.cancel()
         timeoutWorkItem?.cancel()
         pairingState = .paired
         pairingDetail = "配对成功，密码与泵一致"
         appendLog("配对成功：密码与泵一致")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.readAllPumpParameters()
+        }
     }
 
     private func failPairing(_ message: String) {
@@ -808,13 +825,25 @@ final class EquilBLEManager: NSObject, ObservableObject {
                       + " 最大基础率 \(String(format: "%.2f", snapshot.basalLimitUnits))U/h")
         }
 
+        if parameter == EquilSettingParameter.bolusRatio, data.count >= 4 {
+            let raw = Int32(bitPattern: UInt32(data[0])
+                | (UInt32(data[1]) << 8)
+                | (UInt32(data[2]) << 16)
+                | (UInt32(data[3]) << 24))
+            if raw > 0 {
+                pumpBolusRatioRaw = raw
+            }
+            pumpSettingsStatus = "泵参数已读取（大剂量速率）"
+            appendLog("BOLUS RATIO 回读：ratio=\(raw) → \(EquilBolusRate.text(forRatio: raw))")
+        }
+
         if parameter == EquilSettingParameter.alarm, data.count >= 4 {
             let raw = Int32(bitPattern: UInt32(data[0])
                 | (UInt32(data[1]) << 8)
                 | (UInt32(data[2]) << 16)
                 | (UInt32(data[3]) << 24))
             pumpAlarmRaw = raw
-            pumpSettingsStatus = "提示音设置已读取"
+            pumpSettingsStatus = "泵参数已读取（提示音）"
             appendLog("ALARM 回读：\(raw)")
         }
 

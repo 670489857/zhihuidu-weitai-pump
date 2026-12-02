@@ -106,7 +106,7 @@ App 状态机：
 
 尚未验证：真实泵的 FFE0 帧开关、逻辑设备地址、ACK 回包、EntityDevice 的 endian 与型号字段。首次真机测试应只做查询/配对，不同时进行输注。
 
-## v0.3 大剂量命令（仓库约定，待真机核对）
+## v0.3 大剂量命令（历史仓库约定，已被 v0.3.11 取代）
 
 仓库内的 SDK 层此前只接入 `PresenterSystem` 的查询与写 model 两条命令，
 没有附带厂商 `PresenterDelivery` 的参数常量与 `EntityRecord` 字段表。
@@ -129,7 +129,7 @@ data = 12 字节，int32 小端：
 3. App 默认干跑：`BolusStore.liveDeliveryEnabled == false` 时只在通信日志打印 payload；确认页与设置页都显示该状态。
 4. 首次真机联调步骤：保持干跑 → 记录 payload → 用 Android 端同剂量下发的 `Write frame` 日志逐字节比对 → 一致后再打开真实下发，并在台架泵上先做 0.1 U 验证。
 
-## v0.3.1 波形与临时基础率（仓库约定，待真机核对）
+## v0.3.1 波形与临时基础率（历史仓库约定，已被 v0.3.11 取代）
 
 大剂量波形沿用上面的 12 字节结构，不改 op/param：
 
@@ -175,4 +175,43 @@ App 与 v0.3 一致：默认干跑，设置里打开「允许真实下发」才�
 - 索引：1 expiration、2 autoOff、3 reservoirLowLimit、4 quickBolusStep、5 occlusion、6 unitAmount、7 basalRateLimit、8 bolusAmountLimit、9 bolusStep、10 bolusRatio、11 acknowledgement
 - 提示音单独走 `op=1/2, param=11`，data 为 int32：0 静音、1 仅提示音、2 仅震动、3 提示音加震动
 - App 写入策略：先读回 Setting，再只改索引 3/7/8 和 param 11，其余字段原样写回；默认干跑，打开真实下发后才会发送。
-- 尚未迁移：`ProfileBolus` 16 字节（amount0/interval0/amount1/interval1）与 `ProfileTemporary` 8 字节（amount/interval）。现有大剂量/临时基础率仍是仓库 12 字节约定，**待真机核对后再改**，不要同时打开真实下发。
+- v0.3.11 已迁移：大剂量改为 `ProfileBolus` 16 字节，临时基础率改为 `ProfileTemporary` 8 字节；详见下一节。
+
+## v0.3.11 输注命令迁移（科研版 SDK 提取）
+
+大剂量：`op=1, param=3`，`ProfileBolus` 16 字节，小端 int32：
+
+```
+amount0 raw | interval0 秒 | amount1 raw | interval1 秒
+```
+
+- `amount` 的 raw 换算：`raw = value × 4 / 25`，value 单位 0.001 U（1 U = 160 raw）。
+- 普通大剂量：`amount0 = 总量`，`amount1 = 0`，`interval1 = 0`。
+- 方波：`amount0 = 0`，`amount1 = 总量`，`interval1 = 时长分钟 × 60`。
+- `interval0` 是立即段的**总秒数**，按 0.05 U/步折算：
+  - 3 U/min → 20 秒/U（0.05 U 约 1 秒）
+  - 1.5 U/min → 40 秒/U（0.05 U 约 2 秒；0.05 U 单步受 SDK 上限约束，仍为 1 秒）
+- `bolusRatio`（param 10，int32）用于泵端速率设置：3 U/min = 1，1.5 U/min = 2。写入参数时一并下发，并回读。
+- 停止大剂量：同 op/param，16 字节全 0。
+
+临时基础率：`op=1, param=4`，`ProfileTemporary` 8 字节，小端 int32：
+
+```
+amount raw | interval 秒
+```
+
+- 绝对值：先按 `ceil(rate_milliU/h 到 25) × interval / 3600` 折算总量，再 `raw = (amount × 4 + 24) / 25`。
+- 百分比：`amount = Int32.min + percent`（负值标记），`interval = 时长分钟 × 60`。
+- 取消临时基础率：同 op/param，8 字节全 0。
+
+端口：`sourcePort=4, targetPort=4`。大剂量与临时基础率的 16/8 字节编码已用 Swift 自检：
+- 1 U @ 3 U/min → `01 03 A0 00 00 00 14 00 00 00 00 00 00 00 00 00 00 00`
+- 1 U @ 1.5 U/min → interval 变为 `28`（40 秒）
+- 0.85 U/h × 2 h → `01 04 10 01 00 00 20 1C 00 00`
+- 150% × 1 h → `01 04 96 00 00 80 10 0E 00 00`
+
+真机注意：
+1. 上述字节是按 SDK 的 `setBolusProfile` / `setTemporaryProfile` 逻辑重实现，尚未在科研泵上实际回执验证。
+2. 第一轮真机联调保持干跑，只比对 Android 端同剂量下发的 TX 日志；确认 `param=3` 回执和 `ProfileBolus` 长度后再打开真实下发。
+3. `bolusRatio` 与 `interval0` 的关系已按 SDK 处理（由 App 算进 interval，同时把 ratio 写入泵端）；若真机出现速度翻倍/减半，优先核对泵端是否二次应用 ratio。
+4. 连接与 6 位配对逻辑未改。
