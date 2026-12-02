@@ -47,6 +47,12 @@ struct BasalView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("基础率")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { hideKeyboard() }
+            }
+        }
         .sheet(isPresented: $showConfirm) {
             TempBasalConfirmView(plan: plan)
                 .environmentObject(ble)
@@ -94,9 +100,31 @@ struct BasalView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text("来自设置里的基础率基准；百分比模式按它换算。")
+                Text("来自下方的基础率基准；百分比模式按它换算。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+
+                HStack {
+                    Text("基础率基准")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    TextField("0", value: $store.profile.basalRate, format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .font(.system(.subheadline, design: .rounded))
+                        .monospacedDigit()
+                        .frame(width: 74)
+                    Text("U/h")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .onChange(of: store.profile.basalRate) { value in
+                    let clamped = min(max(value, 0.05), 5)
+                    if clamped != value {
+                        store.profile.basalRate = clamped
+                    }
+                }
 
                 if let last = store.lastTempRecord {
                     Divider()

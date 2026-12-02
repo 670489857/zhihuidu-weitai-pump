@@ -1,4 +1,10 @@
 import SwiftUI
+import UIKit
+
+func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                    to: nil, from: nil, for: nil)
+}
 
 enum AppTheme {
     static let accent = Color(red: 0.16, green: 0.44, blue: 0.90)

@@ -42,6 +42,10 @@ struct PairWizardView: View {
                         Image(systemName: "chevron.left")
                     }
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { hideKeyboard() }
+                }
             }
             .alert("退出配对？", isPresented: $showExitConfirm) {
                 Button("继续配对", role: .cancel) {}

@@ -25,7 +25,6 @@ struct BolusView: View {
                 }
 
                 totalCard
-                inputCard
                 extendedCard
                 summaryCard
                 deliverButton
@@ -33,8 +32,6 @@ struct BolusView: View {
                 if ble.bolusDeliveryState != .idle {
                     statusCard
                 }
-
-                profileCard
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
@@ -44,22 +41,28 @@ struct BolusView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("大剂量")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { hideKeyboard() }
+            }
+        }
         .sheet(isPresented: $showConfirm) {
             BolusConfirmView(plan: plan)
                 .environmentObject(ble)
                 .environmentObject(store)
         }
         .onChange(of: draft.manualUnits) { value in
-            let capped = min(max(0, value), profile.safeMaxBolus)
-            if capped != value {
-                draft.manualUnits = capped
+            let clamped = min(max(0, value), profile.safeMaxBolus)
+            if clamped != value {
+                draft.manualUnits = clamped
             }
         }
     }
 
     private var linkWarning: String? {
         if ble.linkState != .connected {
-            return "蓝牙未连接。可以先用计算器与记录，下发需要连接并配对泵。"
+            return "蓝牙未连接。可以先设置剂量，下发需要连接并配对泵。"
         }
         if ble.pairingState != .paired {
             return "泵尚未完成配对，暂时不能下发大剂量。"
@@ -71,7 +74,7 @@ struct BolusView: View {
 
     private var totalCard: some View {
         AapsCard {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top) {
                     Text("大剂量总量")
                         .font(.subheadline)
@@ -82,10 +85,12 @@ struct BolusView: View {
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(String(format: "%.2f", plan.total))
+                    TextField("0", value: $draft.manualUnits, format: .number)
+                        .keyboardType(.decimalPad)
                         .font(.system(size: 44, weight: .bold, design: .rounded))
                         .foregroundStyle(AppTheme.accent)
                         .monospacedDigit()
+                        .frame(maxWidth: 190, alignment: .leading)
                     Text("U")
                         .font(.headline)
                         .foregroundStyle(.secondary)
@@ -98,26 +103,46 @@ struct BolusView: View {
 
                 Divider()
 
-                HStack(spacing: 10) {
-                    metric("碳水比", String(format: "1:%.1f", profile.icr))
-                    metric("敏感系数", String(format: "%.2f", profile.isf))
-                    metric("目标", String(format: "%.1f", profile.target))
-                    metric("上限", String(format: "%.1f", profile.maxBolus))
+                HStack(spacing: 8) {
+                    stepButton(system: "minus", enabled: draft.manualUnits > 0) {
+                        draft.manualUnits = max(0, draft.manualUnits - 0.1)
+                    }
+
+                    stepButton(system: "plus", enabled: draft.manualUnits < profile.safeMaxBolus) {
+                        draft.manualUnits = min(profile.safeMaxBolus, draft.manualUnits + 0.1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    ForEach([0.5, 1.0, 2.0, 5.0], id: \.self) { value in
+                        Button {
+                            draft.manualUnits = min(profile.safeMaxBolus, draft.manualUnits + value)
+                        } label: {
+                            Text(String(format: "+%.1f", value))
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(AppTheme.accent)
+                                .frame(width: 48, height: 34)
+                                .background(AppTheme.accent.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
     }
 
-    private func metric(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.weight(.medium))
-                .monospacedDigit()
+    private func stepButton(system: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(enabled ? AppTheme.accent : Color.secondary)
+                .frame(width: 42, height: 42)
+                .background(enabled ? AppTheme.accent.opacity(0.12) : Color(uiColor: .tertiarySystemFill))
+                .clipShape(Circle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private var splitSummary: String {
@@ -128,111 +153,6 @@ struct BolusView: View {
         }
         return String(format: "双波：立即 %.2f U（%.0f%%）+ 扩展 %.2f U / %.1f h",
                       plan.immediate, plan.immediatePercent, plan.extended, hours)
-    }
-
-    // MARK: - 输入
-
-    private var inputCard: some View {
-        AapsCard {
-            VStack(alignment: .leading, spacing: 14) {
-                CardTitle(title: "输入", caption: "计算器按 ICR / ISF / 目标血糖估算，结果会按最大大剂量截断。")
-
-                Picker("输入方式", selection: $draft.mode) {
-                    ForEach(BolusInputMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                if draft.mode == .calculator {
-                    calculatorRows
-                } else {
-                    manualInput
-                }
-            }
-        }
-    }
-
-    private var calculatorRows: some View {
-        VStack(spacing: 10) {
-            NumberRow(title: "碳水", unit: "g", value: $draft.carbs)
-
-            Divider().opacity(0.5)
-
-            NumberRow(title: "当前血糖", unit: "mmol/L", value: $draft.glucose)
-
-            Divider().opacity(0.5)
-
-            NumberRow(title: "体内活性胰岛素", unit: "U", value: $draft.iob)
-
-            Divider()
-
-            VStack(spacing: 8) {
-                InfoRow(label: "碳水覆盖",
-                        value: String(format: "%.2f U", BolusCalculator.carbDose(carbs: draft.carbs, profile: profile)))
-                InfoRow(label: "血糖校正",
-                        value: String(format: "%+.2f U", BolusCalculator.correctionDose(glucose: draft.glucose, profile: profile)))
-                InfoRow(label: "建议量",
-                        value: String(format: "%.2f U", BolusCalculator.recommended(draft: draft, profile: profile)),
-                        valueColor: AppTheme.accent)
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private var manualInput: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 18) {
-                stepButton(system: "minus", enabled: draft.manualUnits > 0) {
-                    draft.manualUnits = max(0, draft.manualUnits - 0.1)
-                }
-
-                VStack(spacing: 2) {
-                    Text(String(format: "%.2f", draft.manualUnits))
-                        .font(.system(size: 34, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text("U")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity)
-
-                stepButton(system: "plus", enabled: draft.manualUnits < profile.safeMaxBolus) {
-                    draft.manualUnits = min(profile.safeMaxBolus, draft.manualUnits + 0.1)
-                }
-            }
-
-            HStack(spacing: 8) {
-                ForEach([0.5, 1.0, 2.0, 5.0], id: \.self) { value in
-                    Button {
-                        draft.manualUnits = min(profile.safeMaxBolus, draft.manualUnits + value)
-                    } label: {
-                        Text(String(format: "+%.1f", value))
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(AppTheme.accent)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 34)
-                            .background(AppTheme.accent.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private func stepButton(system: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(enabled ? AppTheme.accent : Color.secondary)
-                .frame(width: 54, height: 54)
-                .background(enabled ? AppTheme.accent.opacity(0.12) : Color(uiColor: .tertiarySystemFill))
-                .clipShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
     }
 
     // MARK: - 波形
@@ -289,6 +209,18 @@ struct BolusView: View {
                     }
                     .padding(.top, 2)
                 }
+
+                Divider()
+
+                HStack {
+                    Text("大剂量速度")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(profile.speed.title + " · " + profile.speed.detail)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -310,25 +242,7 @@ struct BolusView: View {
                 }
 
                 InfoRow(label: "速度", value: profile.speed.title + " · " + profile.speed.detail)
-
-                if isCapped {
-                    Text("已按最大大剂量 \(String(format: "%.1f", profile.maxBolus)) U 截断。")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
             }
-        }
-    }
-
-    private var isCapped: Bool {
-        switch draft.mode {
-        case .calculator:
-            let raw = BolusCalculator.carbDose(carbs: draft.carbs, profile: profile)
-                + BolusCalculator.correctionDose(glucose: draft.glucose, profile: profile)
-                - max(0, draft.iob)
-            return raw > profile.safeMaxBolus
-        case .manual:
-            return draft.manualUnits > profile.safeMaxBolus
         }
     }
 
@@ -361,47 +275,6 @@ struct BolusView: View {
         case .accepted: return .success
         case .sending: return .normal
         default: return .critical
-        }
-    }
-
-    private var profileCard: some View {
-        AapsCard {
-            VStack(alignment: .leading, spacing: 8) {
-                CardTitle(title: "使用中的参数", caption: "在「设置」里修改，立即生效。")
-                InfoRow(label: "碳水比 ICR", value: String(format: "1 U : %.1f g", profile.icr))
-                InfoRow(label: "敏感系数 ISF", value: String(format: "%.2f mmol/L/U", profile.isf))
-                InfoRow(label: "目标血糖", value: String(format: "%.1f mmol/L", profile.target))
-                InfoRow(label: "最大大剂量", value: String(format: "%.1f U", profile.maxBolus))
-                InfoRow(label: "作用时间 DIA", value: String(format: "%.1f h", profile.dia))
-                InfoRow(label: "大剂量速度", value: profile.speed.title)
-            }
-        }
-    }
-}
-
-// MARK: - 数字输入行
-
-private struct NumberRow: View {
-    let title: String
-    let unit: String
-    @Binding var value: Double
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            TextField("0", value: $value, format: .number)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
-                .font(.system(.body, design: .rounded))
-                .monospacedDigit()
-                .frame(width: 92)
-            Text(unit)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 58, alignment: .leading)
         }
     }
 }

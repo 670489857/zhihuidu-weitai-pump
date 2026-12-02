@@ -120,7 +120,6 @@ struct BolusConfirmView: View {
                     InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
                 }
                 InfoRow(label: "速度", value: store.profile.speed.title)
-                InfoRow(label: "来源", value: plan.source == .calculator ? "计算器" : "手动")
                 if let carbs = plan.carbs, carbs > 0 {
                     InfoRow(label: "碳水", value: String(format: "%.0f g", carbs))
                 }

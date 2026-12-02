@@ -53,8 +53,8 @@ struct BolusProfile: Equatable {
 
     static let standard = BolusProfile()
 
-    /// 计算器与手动输入的硬上限，避免误填。
-    var safeMaxBolus: Double { max(0.5, maxBolus) }
+    /// 单次大剂量的内置硬上限，避免误填；不再暴露为用户参数。
+    var safeMaxBolus: Double { 20.0 }
 
     /// 临时基础率的基准值。
     var safeBasalRate: Double { min(max(0.05, basalRate), 5.0) }
@@ -134,7 +134,7 @@ enum BolusWave: String, Codable, CaseIterable, Identifiable {
 }
 
 struct BolusDraft {
-    var mode: BolusInputMode = .calculator
+    var mode: BolusInputMode = .manual
 
     var carbs: Double = 0
     var glucose: Double = 6.0
@@ -248,8 +248,8 @@ enum BolusCalculator {
 // MARK: - 临时基础率
 
 enum TempBasalMode: String, Codable, CaseIterable, Identifiable {
-    case percent
     case absolute
+    case percent
 
     var id: String { rawValue }
 
@@ -262,7 +262,7 @@ enum TempBasalMode: String, Codable, CaseIterable, Identifiable {
 }
 
 struct TempBasalDraft {
-    var mode: TempBasalMode = .percent
+    var mode: TempBasalMode = .absolute
     var percent: Double = 100
     var absoluteRate: Double = 0.85
     var hours: Double = 2

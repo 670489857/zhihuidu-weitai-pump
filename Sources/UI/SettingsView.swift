@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var ble: EquilBLEManager
@@ -33,6 +32,12 @@ struct SettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { hideKeyboard() }
+            }
+        }
         .onAppear {
             password = PairingStore.shared.password ?? ""
         }
@@ -190,24 +195,10 @@ struct SettingsView: View {
     private var profileCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "大剂量参数", caption: "计算器与手动输入共用；修改后立即生效。")
-
-                ProfileNumberRow(title: "碳水比 ICR", unit: "g/U", value: $bolus.profile.icr)
-                Divider().opacity(0.5)
-                ProfileNumberRow(title: "敏感系数 ISF", unit: "mmol/L/U", value: $bolus.profile.isf)
-                Divider().opacity(0.5)
-                ProfileNumberRow(title: "目标血糖", unit: "mmol/L", value: $bolus.profile.target)
-                Divider().opacity(0.5)
-                ProfileNumberRow(title: "最大大剂量", unit: "U", value: $bolus.profile.maxBolus)
-                Divider().opacity(0.5)
-                ProfileNumberRow(title: "基础率基准", unit: "U/h", value: $bolus.profile.basalRate)
-                Divider().opacity(0.5)
-                ProfileNumberRow(title: "作用时间 DIA", unit: "h", value: $bolus.profile.dia)
-
-                Divider()
+                CardTitle(title: "大剂量速度", caption: "只影响推进速度，不影响总量。")
 
                 HStack {
-                    Text("大剂量速度")
+                    Text("速度")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -346,31 +337,6 @@ struct SettingsView: View {
     }
 }
 
-private struct ProfileNumberRow: View {
-    let title: String
-    let unit: String
-    @Binding var value: Double
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            TextField("0", value: $value, format: .number)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
-                .font(.system(.body, design: .rounded))
-                .monospacedDigit()
-                .frame(width: 86)
-            Text(unit)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 72, alignment: .leading)
-        }
-    }
-}
-
 struct LogView: View {
     @EnvironmentObject private var ble: EquilBLEManager
     @State private var copiedHint = false
@@ -458,7 +424,7 @@ struct AboutView: View {
                         CardTitle(title: "当前实现")
                         aboutBullet("BLE 扫描、连接、GATT 发现与通知订阅")
                         aboutBullet("6 位配对密码录入、校验、Keychain 保存与 BLE 写入/回读确认")
-                        aboutBullet("大剂量：计算器、手动输入、双波、方波、确认与本地记录")
+                        aboutBullet("大剂量：总量输入、普通 / 双波 / 方波、速度、确认与本地记录")
                         aboutBullet("临时基础率：百分比 / 绝对值、时长、取消与本地记录")
                         aboutBullet(EquilProtocolStatus.transport)
                         aboutBullet(EquilProtocolStatus.frame)
