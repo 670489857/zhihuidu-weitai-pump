@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "0.2.1"
+    CURRENT_PROJECT_VERSION: "8"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 targets:
   ZhihuiduWeitaiPump:
@@ -23,7 +23,7 @@ targets:
         PRODUCT_NAME: ZhihuiduWeitaiPump
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: 微泰科研泵
-        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: 用于连接微泰贴敷式胰岛素泵（科研版），读取设备信息、完成配对与查看通信日志，v0.2 不发送任何输注指令。
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: 用于连接微泰贴敷式胰岛素泵（科研版），读取设备信息、完成配对与查看通信日志，v0.2.1 不发送任何输注指令。
         INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription: 用于连接微泰贴敷式胰岛素泵（科研版）。
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

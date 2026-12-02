@@ -36,6 +36,13 @@ struct OverviewView: View {
             .padding(.bottom, 18)
         }
         .background(AppTheme.background)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Text("v\(AppVersion.short)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
         .sheet(isPresented: $showPairWizard) {
             PairWizardView()
                 .environmentObject(ble)

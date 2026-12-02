@@ -8,12 +8,6 @@ struct SettingsView: View {
     @State private var passwordMessage: String?
     @State private var showPairWizard = false
 
-    private var version: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "\(short) (\(build))"
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -22,7 +16,7 @@ struct SettingsView: View {
                     passwordCard
                     toolsCard
 
-                    Text("版本 \(version) · 包名 com.zhihuidu.weitai.pump")
+                    Text("版本 \(AppVersion.display) · 包名 com.zhihuidu.weitai.pump")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity)
@@ -265,7 +259,7 @@ struct AboutView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("微泰科研泵")
                             .font(.title3.bold())
-                        Text("iOS 独立客户端 · v0.2")
+                        Text("iOS 独立客户端 · v\(AppVersion.display)")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Text("面向微泰贴敷式胰岛素泵（科研版）的移动端研究工具。")
@@ -288,7 +282,7 @@ struct AboutView: View {
                 AapsCard {
                     VStack(alignment: .leading, spacing: 8) {
                         CardTitle(title: "安全边界")
-                        Text("v0.2 仅发送查询与配对命令，不发送基础率、大剂量、临时基础率、排气、回退等任何输注指令。")
+                        Text("v\(AppVersion.short) 仅发送查询与配对命令，不发送基础率、大剂量、临时基础率、排气、回退等任何输注指令。")
                         Text("本应用仅用于科研与工程验证，不构成医疗器械，不用于临床诊疗或患者自我管理。")
                         Text("如接入真实泵，请先在台架环境验证帧层、校验和与命令语义，并保留泵端物理急停手段。")
                     }
