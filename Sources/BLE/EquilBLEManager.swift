@@ -97,6 +97,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var includeAllDevices = false
 
     private var frameEnabled = true
+    private var prefersFFE0 = false
     private var rxUnpacker = EquilFrameCodec.Unpacker()
     private var rawBuffer: [UInt8] = []
 
@@ -219,7 +220,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
             self?.startPairingIfPossible()
         }
         pairingStartWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
     private func startPairingIfPossible() {
@@ -570,8 +571,16 @@ extension EquilBLEManager: CBPeripheralDelegate {
 
             guard (isFFE0 && isFFE1) || (isF000 && isF001) else { continue }
 
-            // Android 端：FFE0/FFE1 使用 LibFrame 封装，F000/F001 使用裸 DevComm 包
-            frameEnabled = isFFE0
+            // Android 端：FFE0/FFE1 使用 LibFrame 封装，F000/F001 使用裸 DevComm 包。
+            // 两个服务都存在时优先 FFE0，与 Android 端最后一个匹配结果一致。
+            if isFFE0 {
+                prefersFFE0 = true
+                frameEnabled = true
+            } else if prefersFFE0 {
+                continue
+            } else {
+                frameEnabled = false
+            }
             appendLog("使用 \(service.uuid.uuidString) / \(characteristic.uuid.uuidString)，帧封装=\(frameEnabled ? "开" : "关")")
 
             if characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse) {

@@ -292,9 +292,9 @@ struct EquilDeviceInfo: Equatable {
         var output: [UInt8] = id
         output.append(endian)
         output.append(type)
-        output.append(contentsOf: writeInt32(model, endian: endian))
-        output.append(contentsOf: writeInt32(version, endian: endian))
-        output.append(contentsOf: writeInt32(capacity, endian: endian))
+        output.append(contentsOf: Self.writeInt32(model, endian: endian))
+        output.append(contentsOf: Self.writeInt32(version, endian: endian))
+        output.append(contentsOf: Self.writeInt32(capacity, endian: endian))
         return output
     }
 
