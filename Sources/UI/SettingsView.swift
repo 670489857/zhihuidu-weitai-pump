@@ -79,12 +79,14 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("数据") {
+                Section {
                     Button(role: .destructive) {
                         showResetAlert = true
                     } label: {
                         Text("恢复演示数据")
                     }
+                } header: {
+                    Text("数据")
                 } footer: {
                     Text("版本 \(version) · 包名 com.zhihuidu.weitai.pump")
                 }
