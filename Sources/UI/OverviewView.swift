@@ -158,7 +158,7 @@ struct OverviewView: View {
                     .background(
                         Capsule().fill((ble.deviceInfo == nil ? Color.gray : Color.green).opacity(0.15))
                     )
-                    .foregroundStyle(ble.deviceInfo == nil ? .secondary : .green)
+                    .foregroundStyle(ble.deviceInfo == nil ? Color.secondary : Color.green)
             }
 
             if let info = ble.deviceInfo {
