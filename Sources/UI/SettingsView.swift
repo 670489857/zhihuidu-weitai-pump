@@ -3,9 +3,20 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var ble: EquilBLEManager
-    @State private var showScanner = false
+    @State private var activeSheet: ActiveSheet?
     @State private var showResetAlert = false
-    @State private var showPasswordSheet = false
+
+    private enum ActiveSheet: Identifiable {
+        case scanner
+        case password
+
+        var id: Int {
+            switch self {
+            case .scanner: return 0
+            case .password: return 1
+            }
+        }
+    }
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
@@ -16,120 +27,16 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    numberRow("碳水比 ICR", unit: "g/U", keyPath: \.icr)
-                    numberRow("敏感系数 ISF", unit: "mmol/L/U", keyPath: \.isf)
-                    numberRow("目标血糖", unit: "mmol/L", keyPath: \.target)
-                    numberRow("单次上限", unit: "U", keyPath: \.maxBolus)
-                    numberRow("基础率上限", unit: "U/h", keyPath: \.maxBasal)
-                    numberRow("胰岛素作用时间", unit: "h", keyPath: \.dia)
-                } header: {
-                    Text("个人参数")
-                } footer: {
-                    Text("仅本地计算使用，v0.1 不会同步到泵。")
-                }
-
-                Section("泵与连接") {
-                    HStack {
-                        Text("蓝牙")
-                        Spacer()
-                        Text(ble.bluetoothStateText).foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Text("链路")
-                        Spacer()
-                        Text(ble.linkState.rawValue)
-                            .foregroundStyle(ble.linkState == .connected ? Color.green : Color.gray)
-                    }
-                    if let name = ble.connectedName {
-                        HStack {
-                            Text("设备")
-                            Spacer()
-                            Text(name).foregroundStyle(.secondary)
-                        }
-                    }
-                    HStack {
-                        Text("配对状态")
-                        Spacer()
-                        Text(ble.pairingState.rawValue)
-                            .foregroundStyle(ble.pairingState == .paired ? Color.green : Color.secondary)
-                    }
-                    HStack {
-                        Text("配对密码")
-                        Spacer()
-                        Text(ble.hasStoredPassword ? "已设置（6 位）" : "未设置")
-                            .foregroundStyle(ble.hasStoredPassword ? AppTheme.accent : Color.secondary)
-                    }
-                    Button {
-                        showPasswordSheet = true
-                    } label: {
-                        Label(ble.hasStoredPassword ? "修改配对密码" : "设置配对密码", systemImage: "key")
-                    }
-                    if ble.hasStoredPassword {
-                        Button(role: .destructive) {
-                            ble.clearStoredPassword()
-                        } label: {
-                            Text("清除本机配对密码")
-                        }
-                    }
-                    Button {
-                        showScanner = true
-                    } label: {
-                        Label("扫描并连接", systemImage: "dot.radiowaves.left.and.right")
-                    }
-                    if ble.linkState == .connected {
-                        Button(role: .destructive) {
-                            ble.disconnect()
-                        } label: {
-                            Text("断开连接")
-                        }
-                    }
-                } header: {
-                    Text("泵与连接")
-                } footer: {
-                    Text("配对密码为 6 位数字，不能是 000000。清除只影响本机保存，泵端解绑需写入密码 0。")
-                }
-
-                Section("科研工具") {
-                    NavigationLink {
-                        LogView()
-                            .environmentObject(ble)
-                    } label: {
-                        HStack {
-                            Label("通信日志", systemImage: "terminal")
-                            Spacer()
-                            Text("\(ble.log.count)").foregroundStyle(.secondary)
-                        }
-                    }
-                    NavigationLink {
-                        AboutView()
-                    } label: {
-                        Label("关于与免责声明", systemImage: "info.circle")
-                    }
-                }
-
-                Section {
-                    Button(role: .destructive) {
-                        showResetAlert = true
-                    } label: {
-                        Text("恢复演示数据")
-                    }
-                } header: {
-                    Text("数据")
-                } footer: {
-                    Text("版本 \(version) · 包名 com.zhihuidu.weitai.pump")
-                }
+                personalSection
+                pumpSection
+                toolsSection
+                dataSection
             }
             .scrollContentBackground(.hidden)
             .background(AppTheme.background)
             .navigationTitle("设置")
-            .sheet(isPresented: $showScanner) {
-                ScanView().environmentObject(ble)
-            }
-            .sheet(isPresented: $showPasswordSheet) {
-                PairingSheet(deviceName: ble.connectedName ?? "微泰泵") { password in
-                    ble.updateStoredPassword(password)
-                }
+            .sheet(item: $activeSheet) { sheet in
+                sheetContent(for: sheet)
             }
             .alert("恢复演示数据？", isPresented: $showResetAlert) {
                 Button("取消", role: .cancel) {}
@@ -139,6 +46,121 @@ struct SettingsView: View {
             } message: {
                 Text("基础率、个人参数与泵信息将恢复为演示值。")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(for sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .scanner:
+            ScanView().environmentObject(ble)
+        case .password:
+            PairingSheet(deviceName: ble.connectedName ?? "微泰泵") { password in
+                ble.updateStoredPassword(password)
+            }
+        }
+    }
+
+    private var personalSection: some View {
+        Section {
+            numberRow("碳水比 ICR", unit: "g/U", keyPath: \.icr)
+            numberRow("敏感系数 ISF", unit: "mmol/L/U", keyPath: \.isf)
+            numberRow("目标血糖", unit: "mmol/L", keyPath: \.target)
+            numberRow("单次上限", unit: "U", keyPath: \.maxBolus)
+            numberRow("基础率上限", unit: "U/h", keyPath: \.maxBasal)
+            numberRow("胰岛素作用时间", unit: "h", keyPath: \.dia)
+        } header: {
+            Text("个人参数")
+        } footer: {
+            Text("仅本地计算使用，v0.2 不会同步到泵。")
+        }
+    }
+
+    private var pumpSection: some View {
+        Section {
+            statusRow("蓝牙", value: ble.bluetoothStateText)
+            statusRow("链路", value: ble.linkState.rawValue,
+                      color: ble.linkState == .connected ? .green : .gray)
+            if let name = ble.connectedName {
+                statusRow("设备", value: name)
+            }
+            statusRow("配对状态", value: ble.pairingState.rawValue,
+                      color: ble.pairingState == .paired ? .green : .secondary)
+            statusRow("配对密码", value: ble.hasStoredPassword ? "已设置（6 位）" : "未设置",
+                      color: ble.hasStoredPassword ? AppTheme.accent : .secondary)
+
+            Button {
+                activeSheet = .password
+            } label: {
+                Label(ble.hasStoredPassword ? "修改配对密码" : "设置配对密码", systemImage: "key")
+            }
+
+            if ble.hasStoredPassword {
+                Button(role: .destructive) {
+                    ble.clearStoredPassword()
+                } label: {
+                    Text("清除本机配对密码")
+                }
+            }
+
+            Button {
+                activeSheet = .scanner
+            } label: {
+                Label("扫描并连接", systemImage: "dot.radiowaves.left.and.right")
+            }
+
+            if ble.linkState == .connected {
+                Button(role: .destructive) {
+                    ble.disconnect()
+                } label: {
+                    Text("断开连接")
+                }
+            }
+        } header: {
+            Text("泵与连接")
+        } footer: {
+            Text("配对密码为 6 位数字，不能是 000000。清除只影响本机保存，泵端解绑需写入密码 0。")
+        }
+    }
+
+    private var toolsSection: some View {
+        Section("科研工具") {
+            NavigationLink {
+                LogView().environmentObject(ble)
+            } label: {
+                HStack {
+                    Label("通信日志", systemImage: "terminal")
+                    Spacer()
+                    Text("\(ble.log.count)").foregroundStyle(.secondary)
+                }
+            }
+            NavigationLink {
+                AboutView()
+            } label: {
+                Label("关于与免责声明", systemImage: "info.circle")
+            }
+        }
+    }
+
+    private var dataSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showResetAlert = true
+            } label: {
+                Text("恢复演示数据")
+            }
+        } header: {
+            Text("数据")
+        } footer: {
+            Text("版本 \(version) · 包名 com.zhihuidu.weitai.pump")
+        }
+    }
+
+    private func statusRow(_ title: String, value: String, color: Color = .secondary) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value).foregroundStyle(color)
         }
     }
 
