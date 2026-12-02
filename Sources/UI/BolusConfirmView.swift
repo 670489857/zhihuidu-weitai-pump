@@ -114,10 +114,11 @@ struct BolusConfirmView: View {
                 CardTitle(title: "明细")
                 InfoRow(label: "总量", value: String(format: "%.2f U", plan.total))
                 InfoRow(label: "波形", value: plan.waveTitle)
-                InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
-                if plan.isExtended {
-                    InfoRow(label: "扩展", value: String(format: "%.2f U", plan.extended))
+                if plan.wave == .square {
+                    InfoRow(label: "方波", value: String(format: "%.2f U", plan.extended))
                     InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
+                } else {
+                    InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
                 }
                 InfoRow(label: "速度", value: store.profile.speed.title)
                 if let carbs = plan.carbs, carbs > 0 {

@@ -114,6 +114,9 @@ enum BolusWave: String, Codable, CaseIterable, Identifiable {
     case dual
     case square
 
+    /// 界面只暴露普通与方波；dual 保留用于兼容旧记录。
+    static var selectable: [BolusWave] { [.normal, .square] }
+
     var id: String { rawValue }
 
     var title: String {

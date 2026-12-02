@@ -146,13 +146,9 @@ struct BolusView: View {
     }
 
     private var splitSummary: String {
-        guard plan.isExtended else { return "全部立即输注" }
+        guard plan.wave == .square else { return "全部立即输注" }
         let hours = Double(plan.durationMinutes) / 60
-        if plan.wave == .square {
-            return String(format: "方波 %.2f U / %.1f h", plan.extended, hours)
-        }
-        return String(format: "双波：立即 %.2f U（%.0f%%）+ 扩展 %.2f U / %.1f h",
-                      plan.immediate, plan.immediatePercent, plan.extended, hours)
+        return String(format: "方波 %.2f U / %.1f h", plan.extended, hours)
     }
 
     // MARK: - 波形
@@ -163,31 +159,16 @@ struct BolusView: View {
                 CardTitle(title: "大剂量波形", caption: draft.wave.caption)
 
                 Picker("波形", selection: $draft.wave) {
-                    ForEach(BolusWave.allCases) { wave in
+                    ForEach(BolusWave.selectable) { wave in
                         Text(wave.title).tag(wave)
                     }
                 }
                 .pickerStyle(.segmented)
 
-                if draft.wave != .normal {
+                if draft.wave == .square {
                     VStack(spacing: 10) {
-                        if draft.wave == .dual {
-                            HStack {
-                                Text("立即 \(Int(draft.immediatePercent))%")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text("扩展 \(Int(100 - draft.immediatePercent))%")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Slider(value: $draft.immediatePercent, in: 0...100, step: 5)
-                                .tint(AppTheme.accent)
-                        }
-
                         HStack {
-                            Text(draft.wave == .square ? "方波时长" : "扩展时长")
+                            Text("方波时长")
                                 .font(.subheadline)
                             Spacer()
                             Stepper(String(format: "%.1f 小时", draft.extendedHours),
@@ -196,13 +177,11 @@ struct BolusView: View {
                         }
 
                         HStack {
-                            Text(String(format: "立即 %.2f U", plan.immediate))
+                            Text("全部按方波输注")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text(String(format: "%@ %.2f U",
-                                        draft.wave == .square ? "方波" : "扩展",
-                                        plan.extended))
+                            Text(String(format: "%.2f U", plan.extended))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -234,10 +213,13 @@ struct BolusView: View {
 
                 InfoRow(label: "总量", value: String(format: "%.2f U", plan.total), valueColor: AppTheme.accent)
                 InfoRow(label: "波形", value: plan.waveTitle)
-                InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
 
-                if plan.isExtended {
-                    InfoRow(label: "扩展", value: String(format: "%.2f U", plan.extended))
+                if plan.immediate > 0.0001 {
+                    InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
+                }
+
+                if plan.wave == .square {
+                    InfoRow(label: "方波", value: String(format: "%.2f U", plan.extended))
                     InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
                 }
 

@@ -101,11 +101,6 @@ struct TempBasalConfirmView: View {
         AapsCard {
             VStack(alignment: .leading, spacing: 10) {
                 CardTitle(title: "明细")
-                InfoRow(label: "模式", value: plan.mode.title)
-                if plan.mode == .percent {
-                    InfoRow(label: "比例", value: String(format: "%.0f%%", plan.percent))
-                }
-                InfoRow(label: "基准速率", value: String(format: "%.2f U/h", plan.basalRate))
                 InfoRow(label: "目标速率", value: String(format: "%.2f U/h", plan.rate))
                 InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
                 InfoRow(label: "预计总量", value: String(format: "%.2f U", plan.totalUnits))

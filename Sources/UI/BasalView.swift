@@ -100,7 +100,7 @@ struct BasalView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text("来自下方的基础率基准；百分比模式按它换算。")
+                Text("参考值；临时基础率按下方绝对值下发。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
 
@@ -152,63 +152,15 @@ struct BasalView: View {
     private var setupCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "临时基础率", caption: "按百分比或绝对值设置，到达时长后泵应自动恢复基础率。")
+                CardTitle(title: "临时基础率", caption: "按绝对值设置，到达时长后泵应自动恢复基础率。")
 
-                Picker("模式", selection: $draft.mode) {
-                    ForEach(TempBasalMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                if draft.mode == .percent {
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text("比例")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(Int(draft.percent))%")
-                                .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                                .monospacedDigit()
-                        }
-
-                        Slider(value: $draft.percent, in: 0...200, step: 5)
-                            .tint(AppTheme.accent)
-
-                        HStack {
-                            Text("0%")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("100%")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("200%")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        HStack {
-                            Text("换算速率")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(String(format: "%.2f U/h", plan.rate))
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
+                TempBasalNumberRow(title: "目标速率", unit: "U/h", value: $draft.absoluteRate)
+                    .onChange(of: draft.absoluteRate) { value in
+                        let clamped = min(max(value, 0), 5)
+                        if clamped != value {
+                            draft.absoluteRate = clamped
                         }
                     }
-                    .padding(.top, 2)
-                } else {
-                    TempBasalNumberRow(title: "目标速率", unit: "U/h", value: $draft.absoluteRate)
-                        .onChange(of: draft.absoluteRate) { value in
-                            let clamped = min(max(value, 0), 5)
-                            if clamped != value {
-                                draft.absoluteRate = clamped
-                            }
-                        }
-                }
 
                 Divider()
 
@@ -240,11 +192,6 @@ struct BasalView: View {
         AapsCard {
             VStack(alignment: .leading, spacing: 10) {
                 CardTitle(title: "本次摘要")
-                InfoRow(label: "模式", value: plan.mode.title)
-                if plan.mode == .percent {
-                    InfoRow(label: "比例", value: String(format: "%.0f%%", plan.percent))
-                }
-                InfoRow(label: "基准速率", value: String(format: "%.2f U/h", profile.safeBasalRate))
                 InfoRow(label: "目标速率", value: String(format: "%.2f U/h", plan.rate), valueColor: AppTheme.accent)
                 InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
                 InfoRow(label: "预计总量", value: String(format: "%.2f U", plan.totalUnits))

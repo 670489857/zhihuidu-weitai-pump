@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.2"
-    CURRENT_PROJECT_VERSION: "11"
+    MARKETING_VERSION: "0.3.3"
+    CURRENT_PROJECT_VERSION: "12"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 targets:
   ZhihuiduWeitaiPump:
