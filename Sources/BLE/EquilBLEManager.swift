@@ -165,7 +165,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         linkState = .scanning
         central.scanForPeripherals(withServices: nil,
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
-        appendLog("开始扫描（设备名包含 “Equil”）")
+        appendLog(includeAllDevices ? "开始扫描（全部蓝牙设备）" : "开始扫描（Equil 名称或服务）")
     }
 
     func stopScan() {
@@ -807,7 +807,11 @@ extension EquilBLEManager: CBCentralManagerDelegate {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
             ?? peripheral.name
             ?? "未命名设备"
-        guard includeAllDevices || name.localizedCaseInsensitiveContains("Equil") else { return }
+        let advertised = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        let hasEquilService = advertised.contains { EquilBLEManager.serviceUUIDs.contains($0) }
+        guard includeAllDevices
+                || hasEquilService
+                || name.localizedCaseInsensitiveContains("Equil") else { return }
 
         peripherals[peripheral.identifier] = peripheral
         let rssi = RSSI.intValue

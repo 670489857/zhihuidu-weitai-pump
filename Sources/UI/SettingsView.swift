@@ -8,13 +8,29 @@ struct SettingsView: View {
     @State private var passwordMessage: String?
     @State private var showPairWizard = false
 
+    @State private var quickBolusText = "0.05"
+    @State private var tempRateText = "0.5"
+    @State private var tempMinutesText = "30"
+    @State private var squareUnitsText = "1"
+    @State private var squareMinutesText = "60"
+
+    @State private var pendingBolusPlan: BolusPlan?
+    @State private var pendingTempPlan: TempBasalPlan?
+    @State private var showBolusConfirm = false
+    @State private var showTempConfirm = false
+    @State private var showCancelTempConfirm = false
+    @State private var showCancelBolusConfirm = false
+
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
-                connectionCard
-                passwordCard
+                bolusCard
+                tempBasalCard
+                squareBolusCard
                 profileCard
                 deliveryCard
+                connectionCard
+                passwordCard
                 recordsCard
                 toolsCard
 
@@ -30,7 +46,7 @@ struct SettingsView: View {
         }
         .background(AppTheme.background)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("设置")
+        .navigationTitle("参数设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -45,6 +61,272 @@ struct SettingsView: View {
             PairWizardView()
                 .environmentObject(ble)
         }
+        .sheet(isPresented: $showBolusConfirm) {
+            if let plan = pendingBolusPlan {
+                BolusConfirmView(plan: plan)
+                    .environmentObject(ble)
+                    .environmentObject(bolus)
+            }
+        }
+        .sheet(isPresented: $showTempConfirm) {
+            if let plan = pendingTempPlan {
+                TempBasalConfirmView(plan: plan)
+                    .environmentObject(ble)
+                    .environmentObject(bolus)
+            }
+        }
+        .alert("取消临时基础率？", isPresented: $showCancelTempConfirm) {
+            Button("保留", role: .cancel) {}
+            Button("取消临时基础率", role: .destructive) { cancelTempBasal() }
+        } message: {
+            Text("将向已配对泵发送取消命令。")
+        }
+        .alert("取消大剂量？", isPresented: $showCancelBolusConfirm) {
+            Button("保留", role: .cancel) {}
+            Button("停止输注", role: .destructive) { cancelBolus() }
+        } message: {
+            Text("将向已配对泵发送停止大剂量命令。")
+        }
+    }
+
+    // MARK: - 大剂量
+
+    private var quickBolusUnits: Double? {
+        let value = Double(quickBolusText.replacingOccurrences(of: ",", with: "."))
+        guard let value, value > 0 else { return nil }
+        return value
+    }
+
+    private var bolusCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "大剂量")
+
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("0.05", text: $quickBolusText)
+                            .keyboardType(.decimalPad)
+                            .monospacedDigit()
+                    }
+                    Text("U")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+
+                actionPill("输注", tint: AppTheme.accent, enabled: canDeliver) {
+                    sendQuickBolus()
+                }
+
+                Text(String(format: "普通波形 · 步长 0.10 U · %@ · %@",
+                            bolus.profile.speed.title, bolus.profile.speed.detail))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                if let last = bolus.lastRecord {
+                    Text(String(format: "最近一次 %.2f U（%@）", last.total, Self.timeText(last.date)))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    // MARK: - 临时基础率
+
+    private var tempRate: Double? {
+        let value = Double(tempRateText.replacingOccurrences(of: ",", with: "."))
+        guard let value, value > 0 else { return nil }
+        return value
+    }
+
+    private var tempMinutes: Int? {
+        guard let value = Int(tempMinutesText.trimmingCharacters(in: .whitespaces)), value > 0 else { return nil }
+        return value
+    }
+
+    private var tempBasalCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "临时基础率")
+
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("0.5", text: $tempRateText)
+                            .keyboardType(.decimalPad)
+                            .monospacedDigit()
+                    }
+                    Text("U/h")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("30", text: $tempMinutesText)
+                            .keyboardType(.numberPad)
+                            .monospacedDigit()
+                    }
+                    Text("分钟")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    actionPill("设置", tint: AppTheme.accent, enabled: canDeliver && tempRate != nil && tempMinutes != nil) {
+                        sendTempBasal()
+                    }
+                    actionPill("取消", tint: .red, enabled: canDeliver) {
+                        showCancelTempConfirm = true
+                    }
+                }
+
+                Text(tempBasalStatusText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                Text("绝对值下发，1…1440 分钟；到达时长后泵应自动恢复基础率。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: - 方波大剂量
+
+    private var squareUnits: Double? {
+        let value = Double(squareUnitsText.replacingOccurrences(of: ",", with: "."))
+        guard let value, value > 0 else { return nil }
+        return value
+    }
+
+    private var squareMinutes: Int? {
+        guard let value = Int(squareMinutesText.trimmingCharacters(in: .whitespaces)),
+              (1...480).contains(value) else { return nil }
+        return value
+    }
+
+    private var squareBolusCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "方波大剂量")
+
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("1", text: $squareUnitsText)
+                            .keyboardType(.decimalPad)
+                            .monospacedDigit()
+                    }
+                    Text("U")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("60", text: $squareMinutesText)
+                            .keyboardType(.numberPad)
+                            .monospacedDigit()
+                    }
+                    Text("分钟")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    actionPill("设置", tint: AppTheme.accent,
+                               enabled: canDeliver && squareUnits != nil && squareMinutes != nil) {
+                        sendSquareBolus()
+                    }
+                    actionPill("取消", tint: .red, enabled: canDeliver) {
+                        showCancelBolusConfirm = true
+                    }
+                }
+
+                Text(squareStatusText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                Text("总剂量在时长内匀速推完，不是一次打完。时长 1…480 分钟。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var canDeliver: Bool {
+        ble.linkState == .connected && ble.pairingState == .paired
+    }
+
+    private var tempBasalStatusText: String {
+        guard let last = bolus.lastTempRecord else { return "当前：无" }
+        return String(format: "当前：%.2f U/h · %.1f 小时（%@）",
+                      last.rate, Double(last.durationMinutes) / 60, Self.timeText(last.date))
+    }
+
+    private var squareStatusText: String {
+        guard let last = bolus.records.first(where: { $0.wave == .square }) else { return "当前：无" }
+        return String(format: "最近方波：%.2f U（%@）", last.total, Self.timeText(last.date))
+    }
+
+    private func actionPill(_ title: String, tint: Color, enabled: Bool = true,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(tint.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+
+    private func sendQuickBolus() {
+        guard let units = quickBolusUnits else { return }
+        var draft = BolusDraft()
+        draft.mode = .manual
+        draft.manualUnits = units
+        draft.wave = .normal
+        pendingBolusPlan = BolusCalculator.plan(draft: draft, profile: bolus.profile)
+        showBolusConfirm = true
+    }
+
+    private func sendSquareBolus() {
+        guard let units = squareUnits, let minutes = squareMinutes else { return }
+        var draft = BolusDraft()
+        draft.mode = .manual
+        draft.manualUnits = units
+        draft.wave = .square
+        draft.extendedHours = Double(minutes) / 60
+        pendingBolusPlan = BolusCalculator.plan(draft: draft, profile: bolus.profile)
+        showBolusConfirm = true
+    }
+
+    private func sendTempBasal() {
+        guard let rate = tempRate, let minutes = tempMinutes else { return }
+        var draft = TempBasalDraft()
+        draft.mode = .absolute
+        draft.absoluteRate = rate
+        draft.hours = Double(minutes) / 60
+        pendingTempPlan = TempBasalCalculator.plan(draft: draft, profile: bolus.profile)
+        showTempConfirm = true
+    }
+
+    private func cancelTempBasal() {
+        ble.cancelTempBasal(dryRun: !bolus.liveDeliveryEnabled) { _ in }
+    }
+
+    private func cancelBolus() {
+        ble.stopBolus(dryRun: !bolus.liveDeliveryEnabled) { _ in }
+    }
+
+    private static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd HH:mm"
+        return formatter.string(from: date)
     }
 
     // MARK: - 连接

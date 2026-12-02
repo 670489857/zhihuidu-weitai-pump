@@ -5,8 +5,7 @@ struct OverviewView: View {
     @EnvironmentObject private var bolus: BolusStore
     @State private var showPairWizard = false
     @State private var showSettings = false
-    @State private var showBolus = false
-    @State private var showBasal = false
+    @State private var showLog = false
     @State private var showHistory = false
 
     private var isPaired: Bool { ble.pairingState == .paired }
@@ -54,26 +53,13 @@ struct OverviewView: View {
                     }
             }
         }
-        .sheet(isPresented: $showBolus) {
+        .sheet(isPresented: $showLog) {
             NavigationStack {
-                BolusView()
+                LogView()
                     .environmentObject(ble)
-                    .environmentObject(bolus)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("关闭") { showBolus = false }
-                        }
-                    }
-            }
-        }
-        .sheet(isPresented: $showBasal) {
-            NavigationStack {
-                BasalView()
-                    .environmentObject(ble)
-                    .environmentObject(bolus)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            Button("关闭") { showBasal = false }
+                            Button("关闭") { showLog = false }
                         }
                     }
             }
@@ -205,12 +191,6 @@ struct OverviewView: View {
         if isPaired {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
                       spacing: 10) {
-                TileAction(title: "大剂量", systemImage: "drop.fill", tint: AppTheme.accent) {
-                    showBolus = true
-                }
-                TileAction(title: "临时基础率", systemImage: "timer", tint: AppTheme.accent) {
-                    showBasal = true
-                }
                 TileAction(title: "设置", systemImage: "gearshape", tint: AppTheme.accent) {
                     showSettings = true
                 }
@@ -219,6 +199,12 @@ struct OverviewView: View {
                 }
                 TileAction(title: "刷新", systemImage: "arrow.clockwise", tint: AppTheme.accent) {
                     ble.refreshDeviceInfo()
+                }
+                TileAction(title: "配对", systemImage: "link", tint: .orange) {
+                    showPairWizard = true
+                }
+                TileAction(title: "通信日志", systemImage: "doc.text", tint: AppTheme.accent) {
+                    showLog = true
                 }
                 TileAction(title: "断开", systemImage: "xmark.circle", tint: .red) {
                     ble.disconnect()

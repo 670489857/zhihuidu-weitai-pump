@@ -8,6 +8,7 @@ struct PairWizardView: View {
     @State private var selected: DiscoveredDevice?
     @State private var password = ""
     @State private var showExitConfirm = false
+    @State private var includeAllDevices = false
     @FocusState private var passwordFocused: Bool
 
     private let totalSteps = 4
@@ -30,7 +31,7 @@ struct PairWizardView: View {
 
                 bottomBar
             }
-            .background(AppTheme.background)
+            .background(Color(uiColor: .systemBackground))
             .navigationTitle("配对")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
@@ -59,7 +60,7 @@ struct PairWizardView: View {
             .onChange(of: step) { newValue in
                 if newValue == 1 {
                     selected = nil
-                    ble.startScan()
+                    ble.startScan(includeAll: includeAllDevices)
                 } else {
                     ble.stopScan()
                 }
@@ -110,11 +111,11 @@ struct PairWizardView: View {
     // MARK: - 扫描
 
     private var scanBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 if ble.isScanning {
                     ProgressView().controlSize(.small)
-                    Text("正在收听广播…").font(.footnote).foregroundStyle(.secondary)
+                    Text("正在扫描蓝牙广播…").font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                         .foregroundStyle(.secondary)
@@ -125,11 +126,23 @@ struct PairWizardView: View {
                     if ble.isScanning {
                         ble.stopScan()
                     } else {
-                        ble.startScan()
+                        ble.startScan(includeAll: includeAllDevices)
                     }
                 }
                 .font(.footnote)
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.accent)
             }
+
+            Toggle("显示全部蓝牙设备（诊断过滤）", isOn: $includeAllDevices)
+                .font(.subheadline)
+                .tint(AppTheme.accent)
+                .onChange(of: includeAllDevices) { includeAll in
+                    selected = nil
+                    if ble.isScanning {
+                        ble.startScan(includeAll: includeAll)
+                    }
+                }
 
             if ble.devices.isEmpty {
                 Callout(text: ble.isScanning
@@ -137,9 +150,6 @@ struct PairWizardView: View {
                         : "没有发现泵。点「重新扫描」再试一次。",
                         tone: .warning)
             } else {
-                Text("点一下你要配对的泵")
-                    .font(.subheadline)
-
                 VStack(spacing: 0) {
                     ForEach(ble.devices) { device in
                         Button {
@@ -153,8 +163,6 @@ struct PairWizardView: View {
                         }
                     }
                 }
-                .background(AppTheme.card)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
             if let selected = selected {
@@ -171,28 +179,28 @@ struct PairWizardView: View {
 
     private func deviceRow(_ device: DiscoveredDevice) -> some View {
         let isSelected = selected?.id == device.id
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                .font(.system(size: 20))
+                .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
                 .frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(device.name)
-                    .font(.system(.subheadline, design: .monospaced))
+                    .font(.system(size: 17, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text("SN \(serial(from: device.name))")
-                    .font(.caption2)
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
             Text("\(device.rssi) dBm")
-                .font(.caption2)
+                .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
         .contentShape(Rectangle())
-        .padding(.vertical, 10)
-        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
     }
 
     private func serial(from name: String) -> String {
