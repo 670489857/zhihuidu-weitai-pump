@@ -1,0 +1,43 @@
+name: ZhihuiduWeitaiPump
+options:
+  bundleIdPrefix: com.zhihuidu
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+targets:
+  ZhihuiduWeitaiPump:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhihuidu.weitai.pump
+        PRODUCT_NAME: ZhihuiduWeitaiPump
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 智慧度微泰科研泵
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: 用于连接微泰贴敷式胰岛素泵（科研版），读取设备信息与通信日志，v0.1 不发送任何输注指令。
+        INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription: 用于连接微泰贴敷式胰岛素泵（科研版）。
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIRequiresFullScreen: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_BITCODE: NO
+schemes:
+  ZhihuiduWeitaiPump:
+    build:
+      targets:
+        ZhihuiduWeitaiPump: all
+    run:
+      config: Debug
+    archive:
+      config: Release
