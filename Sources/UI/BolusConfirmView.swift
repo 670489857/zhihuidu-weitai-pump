@@ -151,8 +151,8 @@ struct BolusConfirmView: View {
     private var commandCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 6) {
-                CardTitle(title: "命令预览", caption: "op=1 · param=3 · \(EquilDeliveryCommand.bolus(plan).data.count) 字节")
-                Text(EquilDeliveryCommand.bolus(plan).payloadHex)
+                CardTitle(title: "命令预览", caption: "op=1 · param=3 · \(EquilDeliveryCommand.bolus(plan, bolusRate: store.profile.bolusRate).data.count) 字节")
+                Text(EquilDeliveryCommand.bolus(plan, bolusRate: store.profile.bolusRate).payloadHex)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
