@@ -1,8 +1,8 @@
-# 智慧度 · 微泰科研泵（iOS）
+# 微泰科研泵（iOS）
 
 面向 **微泰贴敷式胰岛素泵（科研版，Equil）** 的 iOS 独立客户端。
 
-> 说明：GitHub 仓库名只接受 ASCII 字符，中文名会被清理，因此仓库 slug 使用 `zhihuidu-weitai-pump`；App 显示名与工程名仍为「智慧度微泰科研泵」。
+> 说明：GitHub 仓库名只接受 ASCII 字符，因此仓库 slug 使用 `zhihuidu-weitai-pump`；App 显示名为「微泰科研泵」。
 
 ## 当前状态（v0.1）
 

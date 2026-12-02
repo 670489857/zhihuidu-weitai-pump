@@ -161,7 +161,7 @@ struct AboutView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Card {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("智慧度 · 微泰科研泵")
+                        Text("微泰科研泵")
                             .font(.title3.bold())
                         Text("iOS 独立客户端 · v0.1")
                             .font(.subheadline)
@@ -195,7 +195,7 @@ struct AboutView: View {
                     .padding(.top, 10)
                 }
 
-                Text("© 2026 智慧度 · 仅供研究使用")
+                Text("© 2026 微泰科研泵 · 仅供研究使用")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .center)
