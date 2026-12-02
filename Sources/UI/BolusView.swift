@@ -17,6 +17,16 @@ struct BolusView: View {
             && !ble.bolusDeliveryState.isBusy
     }
 
+    private var durationMinutes: Binding<Int> {
+        Binding(
+            get: { Int((draft.extendedHours * 60).rounded()) },
+            set: { newValue in
+                let minutes = min(480, max(1, newValue))
+                draft.extendedHours = Double(minutes) / 60
+            }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
@@ -24,18 +34,14 @@ struct BolusView: View {
                     Callout(text: warning, tone: .warning)
                 }
 
-                totalCard
-                extendedCard
-                summaryCard
-                deliverButton
-
-                if ble.bolusDeliveryState != .idle {
-                    statusCard
-                }
+                amountCard
+                waveCard
+                speedCard
+                actionCard
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 18)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
         }
         .background(AppTheme.background)
         .scrollDismissesKeyboard(.interactively)
@@ -70,93 +76,52 @@ struct BolusView: View {
         return nil
     }
 
-    // MARK: - 总量
+    // MARK: - 剂量
 
-    private var totalCard: some View {
+    private var amountCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top) {
-                    Text("大剂量总量")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    ValuePill(text: store.liveDeliveryEnabled ? "真实下发" : "干跑",
-                              tint: store.liveDeliveryEnabled ? .green : .orange)
-                }
+                CardTitle(title: "大剂量", caption: draft.wave.caption)
 
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    TextField("0", value: $draft.manualUnits, format: .number)
-                        .keyboardType(.decimalPad)
-                        .font(.system(size: 44, weight: .bold, design: .rounded))
-                        .foregroundStyle(AppTheme.accent)
-                        .monospacedDigit()
-                        .frame(maxWidth: 190, alignment: .leading)
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("0", value: $draft.manualUnits, format: .number)
+                            .keyboardType(.decimalPad)
+                            .monospacedDigit()
+                    }
                     Text("U")
-                        .font(.headline)
+                        .font(.system(size: 14))
                         .foregroundStyle(.secondary)
-                    Spacer()
                 }
 
-                Text(splitSummary)
-                    .font(.subheadline)
+                Text(summaryText)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
-                Divider()
-
-                HStack(spacing: 8) {
-                    stepButton(system: "minus", enabled: draft.manualUnits > 0) {
-                        draft.manualUnits = max(0, draft.manualUnits - 0.1)
-                    }
-
-                    stepButton(system: "plus", enabled: draft.manualUnits < profile.safeMaxBolus) {
-                        draft.manualUnits = min(profile.safeMaxBolus, draft.manualUnits + 0.1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    ForEach([0.5, 1.0, 2.0, 5.0], id: \.self) { value in
-                        Button {
-                            draft.manualUnits = min(profile.safeMaxBolus, draft.manualUnits + value)
-                        } label: {
-                            Text(String(format: "+%.1f", value))
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(AppTheme.accent)
-                                .frame(width: 48, height: 34)
-                                .background(AppTheme.accent.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
+                if let last = store.lastRecord {
+                    Text(String(format: "最近一次 %.2f U（%@）",
+                                last.total, Self.timeText(last.date)))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
     }
 
-    private func stepButton(system: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(enabled ? AppTheme.accent : Color.secondary)
-                .frame(width: 42, height: 42)
-                .background(enabled ? AppTheme.accent.opacity(0.12) : Color(uiColor: .tertiarySystemFill))
-                .clipShape(Circle())
+    private var summaryText: String {
+        if plan.wave == .square {
+            let hours = Double(plan.durationMinutes) / 60
+            return String(format: "方波 %.2f U / %.1f 小时", plan.extended, hours)
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-    }
-
-    private var splitSummary: String {
-        guard plan.wave == .square else { return "全部立即输注" }
-        let hours = Double(plan.durationMinutes) / 60
-        return String(format: "方波 %.2f U / %.1f h", plan.extended, hours)
+        return "普通大剂量 · 全部立即输注"
     }
 
     // MARK: - 波形
 
-    private var extendedCard: some View {
+    private var waveCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "大剂量波形", caption: draft.wave.caption)
+                CardTitle(title: "大剂量波形")
 
                 Picker("波形", selection: $draft.wave) {
                     ForEach(BolusWave.selectable) { wave in
@@ -166,97 +131,92 @@ struct BolusView: View {
                 .pickerStyle(.segmented)
 
                 if draft.wave == .square {
-                    VStack(spacing: 10) {
-                        HStack {
-                            Text("方波时长")
-                                .font(.subheadline)
-                            Spacer()
-                            Stepper(String(format: "%.1f 小时", draft.extendedHours),
-                                    value: $draft.extendedHours, in: 0.5...8, step: 0.5)
-                                .fixedSize()
+                    HStack(spacing: 10) {
+                        FieldShell {
+                            TextField("60", value: durationMinutes, format: .number)
+                                .keyboardType(.numberPad)
+                                .monospacedDigit()
                         }
-
-                        HStack {
-                            Text("全部按方波输注")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(String(format: "%.2f U", plan.extended))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("分钟")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.top, 2)
                 }
 
-                Divider()
-
-                HStack {
-                    Text("大剂量速度")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(profile.speed.title + " · " + profile.speed.detail)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
+                Text(draft.wave == .square
+                     ? "总量在设定时长内匀速推完，1…480 分钟。"
+                     : "普通大剂量一次性推完。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    // MARK: - 摘要
+    // MARK: - 速度
 
-    private var summaryCard: some View {
+    private var speedCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 10) {
-                CardTitle(title: "本次摘要")
+                CardTitle(title: "大剂量速度")
 
-                InfoRow(label: "总量", value: String(format: "%.2f U", plan.total), valueColor: AppTheme.accent)
-                InfoRow(label: "波形", value: plan.waveTitle)
-
-                if plan.immediate > 0.0001 {
-                    InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
+                HStack(spacing: 10) {
+                    Text(profile.speed.title)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(AppTheme.accent.opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    Text(profile.speed.detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                 }
 
-                if plan.wave == .square {
-                    InfoRow(label: "方波", value: String(format: "%.2f U", plan.extended))
-                    InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
-                }
-
-                InfoRow(label: "速度", value: profile.speed.title + " · " + profile.speed.detail)
+                Text("在「设置 → 大剂量速度」里修改。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    private var deliverButton: some View {
-        Button {
-            showConfirm = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.shield.fill")
-                Text(store.liveDeliveryEnabled ? "下一步：确认并下发" : "下一步：确认（干跑）")
+    // MARK: - 操作
+
+    private var actionCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    showConfirm = true
+                } label: {
+                    Text(store.liveDeliveryEnabled ? "下一步：确认并下发" : "下一步：确认（干跑）")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(canDeliver ? AppTheme.accent : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background((canDeliver ? AppTheme.accent : Color.secondary).opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canDeliver)
+
+                Text(store.liveDeliveryEnabled
+                     ? "真实下发已开启：确认页会向泵写入。"
+                     : "干跑模式：只生成命令与日志，不写泵。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(store.liveDeliveryEnabled ? Color.red : Color.secondary)
+
+                if ble.bolusDeliveryState != .idle {
+                    Text("状态：\(ble.bolusDeliveryState.title)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
             }
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background(canDeliver ? AppTheme.accent : Color.gray.opacity(0.45))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .disabled(!canDeliver)
     }
 
-    private var statusCard: some View {
-        Callout(text: "大剂量状态：\(ble.bolusDeliveryState.title)", tone: statusTone)
-    }
-
-    private var statusTone: StatusTone {
-        switch ble.bolusDeliveryState {
-        case .dryRun: return .warning
-        case .accepted: return .success
-        case .sending: return .normal
-        default: return .critical
-        }
+    private static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
     }
 }

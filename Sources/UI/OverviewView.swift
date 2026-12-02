@@ -5,8 +5,9 @@ struct OverviewView: View {
     @EnvironmentObject private var bolus: BolusStore
     @State private var showPairWizard = false
     @State private var showSettings = false
-    @State private var showLog = false
-    @State private var showAbout = false
+    @State private var showBolus = false
+    @State private var showBasal = false
+    @State private var showHistory = false
 
     private var isPaired: Bool { ble.pairingState == .paired }
 
@@ -37,13 +38,6 @@ struct OverviewView: View {
             .padding(.bottom, 18)
         }
         .background(AppTheme.background)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Text("v\(AppVersion.short)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
         .sheet(isPresented: $showPairWizard) {
             PairWizardView()
                 .environmentObject(ble)
@@ -54,32 +48,40 @@ struct OverviewView: View {
                     .environmentObject(ble)
                     .environmentObject(bolus)
                     .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
+                        ToolbarItem(placement: .navigationBarLeading) {
                             Button("关闭") { showSettings = false }
                         }
                     }
             }
         }
-        .sheet(isPresented: $showLog) {
+        .sheet(isPresented: $showBolus) {
             NavigationStack {
-                LogView()
+                BolusView()
                     .environmentObject(ble)
+                    .environmentObject(bolus)
                     .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("关闭") { showLog = false }
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { showBolus = false }
                         }
                     }
             }
         }
-        .sheet(isPresented: $showAbout) {
+        .sheet(isPresented: $showBasal) {
             NavigationStack {
-                AboutView()
+                BasalView()
+                    .environmentObject(ble)
+                    .environmentObject(bolus)
                     .toolbar {
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("关闭") { showAbout = false }
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Button("关闭") { showBasal = false }
                         }
                     }
             }
+        }
+        .navigationDestination(isPresented: $showHistory) {
+            HistoryView()
+                .environmentObject(ble)
+                .environmentObject(bolus)
         }
     }
 
@@ -139,9 +141,7 @@ struct OverviewView: View {
             Row(label: "临时基础速率", value: lastTempBasalText, color: .primary),
             Row(label: "总输送量", value: "—", color: .primary),
             Row(label: "最后一次注射", value: lastBolusText, color: .primary),
-            Row(label: "今日大剂量", value: String(format: "%.2f U", bolus.todayTotal), color: .primary),
-            Row(label: "大剂量下发", value: bolus.liveDeliveryEnabled ? "真实" : "干跑",
-                color: bolus.liveDeliveryEnabled ? .red : .orange)
+            Row(label: "今日大剂量", value: String(format: "%.2f U", bolus.todayTotal), color: .primary)
         ]
     }
 
@@ -205,23 +205,23 @@ struct OverviewView: View {
         if isPaired {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
                       spacing: 10) {
-                TileAction(title: "重新配对", systemImage: "link", tint: .orange) {
-                    showPairWizard = true
+                TileAction(title: "大剂量", systemImage: "drop.fill", tint: AppTheme.accent) {
+                    showBolus = true
                 }
-                TileAction(title: "刷新", systemImage: "arrow.clockwise", tint: AppTheme.accent) {
-                    ble.refreshDeviceInfo()
+                TileAction(title: "临时基础率", systemImage: "timer", tint: AppTheme.accent) {
+                    showBasal = true
                 }
                 TileAction(title: "设置", systemImage: "gearshape", tint: AppTheme.accent) {
                     showSettings = true
                 }
-                TileAction(title: "通信日志", systemImage: "clock.arrow.circlepath", tint: AppTheme.accent) {
-                    showLog = true
+                TileAction(title: "历史", systemImage: "clock.arrow.circlepath", tint: AppTheme.accent) {
+                    showHistory = true
+                }
+                TileAction(title: "刷新", systemImage: "arrow.clockwise", tint: AppTheme.accent) {
+                    ble.refreshDeviceInfo()
                 }
                 TileAction(title: "断开", systemImage: "xmark.circle", tint: .red) {
                     ble.disconnect()
-                }
-                TileAction(title: "关于", systemImage: "info.circle", tint: AppTheme.accent) {
-                    showAbout = true
                 }
             }
         } else {

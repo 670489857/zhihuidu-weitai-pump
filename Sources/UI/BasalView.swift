@@ -8,15 +8,30 @@ struct BasalView: View {
     @State private var showConfirm = false
     @State private var showCancelConfirm = false
 
-    private var profile: BolusProfile { store.profile }
-    private var plan: TempBasalPlan { TempBasalCalculator.plan(draft: draft, profile: profile) }
+    private var plan: TempBasalPlan { TempBasalCalculator.plan(draft: draft, profile: store.profile) }
     private var isDryRun: Bool { !store.liveDeliveryEnabled }
 
-    private var canDeliver: Bool {
+    private var canSet: Bool {
         ble.linkState == .connected
             && ble.pairingState == .paired
             && plan.durationMinutes > 0
             && !ble.tempBasalDeliveryState.isBusy
+    }
+
+    private var canCancel: Bool {
+        ble.linkState == .connected
+            && ble.pairingState == .paired
+            && !ble.tempBasalDeliveryState.isBusy
+    }
+
+    private var durationMinutes: Binding<Int> {
+        Binding(
+            get: { Int((draft.hours * 60).rounded()) },
+            set: { newValue in
+                let minutes = min(1440, max(1, newValue))
+                draft.hours = Double(minutes) / 60
+            }
+        )
     }
 
     var body: some View {
@@ -26,26 +41,16 @@ struct BasalView: View {
                     Callout(text: warning, tone: .warning)
                 }
 
-                currentCard
-                setupCard
-                summaryCard
-                deliverButton
-                cancelButton
-
-                if ble.tempBasalDeliveryState != .idle {
-                    statusCard
-                }
-
+                tempBasalCard
                 recentCard
-                caveatCard
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 18)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
         }
         .background(AppTheme.background)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("基础率")
+        .navigationTitle("临时基础率")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -59,8 +64,8 @@ struct BasalView: View {
                 .environmentObject(store)
         }
         .alert("取消临时基础率？", isPresented: $showCancelConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("确认取消", role: .destructive) { cancelTempBasal() }
+            Button("保留", role: .cancel) {}
+            Button("取消临时基础率", role: .destructive) { cancelTempBasal() }
         } message: {
             Text(isDryRun ? "当前为干跑，只会记录日志，不写泵。" : "将向已配对泵发送取消临时基础率命令。")
         }
@@ -76,210 +81,110 @@ struct BasalView: View {
         return nil
     }
 
-    // MARK: - 当前基础率
+    // MARK: - 卡片
 
-    private var currentCard: some View {
-        AapsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("当前基础率")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    ValuePill(text: isDryRun ? "干跑" : "真实下发",
-                              tint: isDryRun ? .orange : .green)
-                }
-
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(String(format: "%.2f", profile.safeBasalRate))
-                        .font(.system(size: 40, weight: .bold, design: .rounded))
-                        .foregroundStyle(AppTheme.accent)
-                        .monospacedDigit()
-                    Text("U/h")
-                        .font(.headline)
-                        .foregroundStyle(.secondary)
-                }
-
-                Text("参考值；临时基础率按下方绝对值下发。")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                HStack {
-                    Text("基础率基准")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    TextField("0", value: $store.profile.basalRate, format: .number)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .font(.system(.subheadline, design: .rounded))
-                        .monospacedDigit()
-                        .frame(width: 74)
-                    Text("U/h")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .onChange(of: store.profile.basalRate) { value in
-                    let clamped = min(max(value, 0.05), 5)
-                    if clamped != value {
-                        store.profile.basalRate = clamped
-                    }
-                }
-
-                if let last = store.lastTempRecord {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text("最近一次临时基础率")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            TempStatusBadge(status: last.status)
-                        }
-                        Text(last.detailText)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Text(last.date.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - 参数
-
-    private var setupCard: some View {
+    private var tempBasalCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "临时基础率", caption: "按绝对值设置，到达时长后泵应自动恢复基础率。")
+                CardTitle(title: "临时基础率")
 
-                TempBasalNumberRow(title: "目标速率", unit: "U/h", value: $draft.absoluteRate)
-                    .onChange(of: draft.absoluteRate) { value in
-                        let clamped = min(max(value, 0), 5)
-                        if clamped != value {
-                            draft.absoluteRate = clamped
-                        }
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("0.85", value: $draft.absoluteRate, format: .number)
+                            .keyboardType(.decimalPad)
+                            .monospacedDigit()
+                            .onChange(of: draft.absoluteRate) { value in
+                                let clamped = min(max(value, 0), 5)
+                                if clamped != value {
+                                    draft.absoluteRate = clamped
+                                }
+                            }
                     }
-
-                Divider()
-
-                HStack {
-                    Text("持续时长")
-                        .font(.subheadline)
-                    Spacer()
-                    Stepper(String(format: "%.1f 小时", draft.hours),
-                            value: $draft.hours, in: 0.5...24, step: 0.5)
-                        .fixedSize()
-                }
-
-                HStack {
-                    Text("预计总量")
-                        .font(.caption)
+                    Text("U/h")
+                        .font(.system(size: 14))
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(String(format: "%.2f U", plan.totalUnits))
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
                 }
+
+                HStack(spacing: 10) {
+                    FieldShell {
+                        TextField("120", value: durationMinutes, format: .number)
+                            .keyboardType(.numberPad)
+                            .monospacedDigit()
+                    }
+                    Text("分钟")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    pillButton("设置", tint: AppTheme.accent, enabled: canSet) {
+                        showConfirm = true
+                    }
+                    pillButton("取消", tint: .red, enabled: canCancel) {
+                        showCancelConfirm = true
+                    }
+                }
+
+                Text(currentText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                Text("按绝对值下发，到达时长后泵应自动恢复基础率。1…1440 分钟。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    // MARK: - 摘要
-
-    private var summaryCard: some View {
-        AapsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                CardTitle(title: "本次摘要")
-                InfoRow(label: "目标速率", value: String(format: "%.2f U/h", plan.rate), valueColor: AppTheme.accent)
-                InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
-                InfoRow(label: "预计总量", value: String(format: "%.2f U", plan.totalUnits))
-            }
-        }
-    }
-
-    private var deliverButton: some View {
-        Button {
-            showConfirm = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "timer")
-                Text(isDryRun ? "下一步：确认（干跑）" : "下一步：确认并下发")
-            }
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background(canDeliver ? AppTheme.accent : Color.gray.opacity(0.45))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(!canDeliver)
-    }
-
-    private var cancelButton: some View {
-        Button {
-            showCancelConfirm = true
-        } label: {
-            Text("取消临时基础率")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.red)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background(Color.red.opacity(0.10))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(!(ble.linkState == .connected && ble.pairingState == .paired) || ble.tempBasalDeliveryState.isBusy)
-        .opacity((ble.linkState == .connected && ble.pairingState == .paired) ? 1 : 0.5)
-    }
-
-    private var statusCard: some View {
-        Callout(text: "临时基础率状态：\(ble.tempBasalDeliveryState.title)", tone: statusTone)
-    }
-
-    private var statusTone: StatusTone {
-        switch ble.tempBasalDeliveryState {
-        case .dryRun: return .warning
-        case .accepted: return .success
-        case .sending: return .normal
-        default: return .critical
-        }
+    private var currentText: String {
+        guard let last = store.lastTempRecord else { return "当前：无" }
+        return String(format: "当前：%.2f U/h · %.1f 小时（%@）",
+                      last.rate,
+                      Double(last.durationMinutes) / 60,
+                      Self.timeText(last.date))
     }
 
     private var recentCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 10) {
-                CardTitle(title: "最近记录", caption: "本机保存，最多显示 5 条。")
+                CardTitle(title: "最近记录")
 
                 if store.tempRecords.isEmpty {
                     Text("暂无临时基础率记录")
-                        .font(.caption)
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(store.tempRecords.prefix(5)) { record in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(record.detailText)
-                                    .font(.subheadline.weight(.medium))
-                                    .monospacedDigit()
-                                TempStatusBadge(status: record.status)
-                                Spacer()
-                            }
-                            Text(record.date.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(record.detailText)
+                                .font(.system(size: 13, weight: .medium))
+                                .monospacedDigit()
+                            Spacer(minLength: 8)
+                            Text(Self.timeText(record.date))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
                         }
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 2)
                     }
                 }
             }
         }
     }
 
-    private var caveatCard: some View {
-        Callout(text: EquilDeliveryCommand.caveat, tone: .normal)
+    private func pillButton(_ title: String, tint: Color, enabled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(tint.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
     }
 
     private func cancelTempBasal() {
@@ -299,52 +204,10 @@ struct BasalView: View {
             }
         }
     }
-}
 
-private struct TempBasalNumberRow: View {
-    let title: String
-    let unit: String
-    @Binding var value: Double
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            TextField("0", value: $value, format: .number)
-                .keyboardType(.decimalPad)
-                .multilineTextAlignment(.trailing)
-                .font(.system(.body, design: .rounded))
-                .monospacedDigit()
-                .frame(width: 92)
-            Text(unit)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 44, alignment: .leading)
-        }
-    }
-}
-
-private struct TempStatusBadge: View {
-    let status: BolusRecord.Status
-
-    private var color: Color {
-        switch status {
-        case .sent: return .green
-        case .dryRun: return .orange
-        case .failed, .cancelled: return .red
-        case .sending: return AppTheme.accent
-        }
-    }
-
-    var body: some View {
-        Text(status.title)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.12))
-            .clipShape(Capsule())
+    private static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
     }
 }

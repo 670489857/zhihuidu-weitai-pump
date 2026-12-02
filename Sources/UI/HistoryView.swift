@@ -57,7 +57,7 @@ struct HistoryView: View {
 
     var body: some View {
         List {
-            Section {
+            Section("概览") {
                 summaryRow
             }
 
@@ -117,7 +117,7 @@ struct HistoryView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("记录")
+        .navigationTitle("历史")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -146,26 +146,19 @@ struct HistoryView: View {
 
     @ViewBuilder
     private var summaryRow: some View {
-        if scope == .bolus {
-            HStack(spacing: 0) {
-                summaryMetric(title: "今日总量", value: String(format: "%.2f U", store.todayTotal))
-                Divider().frame(height: 34)
-                summaryMetric(title: "今日次数", value: "\(store.todayCount)")
-                Divider().frame(height: 34)
-                summaryMetric(title: "记录总数", value: "\(store.records.count)")
+        VStack(alignment: .leading, spacing: 10) {
+            if scope == .bolus {
+                InfoRow(label: "今日总量", value: String(format: "%.2f U", store.todayTotal))
+                InfoRow(label: "今日次数", value: "\(store.todayCount)")
+                InfoRow(label: "记录总数", value: "\(store.records.count)")
+            } else {
+                InfoRow(label: "今日次数", value: "\(todayTempCount)")
+                InfoRow(label: "记录总数", value: "\(store.tempRecords.count)")
+                InfoRow(label: "最近速率",
+                        value: store.lastTempRecord.map { String(format: "%.2f U/h", $0.rate) } ?? "—")
             }
-            .padding(.vertical, 4)
-        } else {
-            HStack(spacing: 0) {
-                summaryMetric(title: "今日次数", value: "\(todayTempCount)")
-                Divider().frame(height: 34)
-                summaryMetric(title: "记录总数", value: "\(store.tempRecords.count)")
-                Divider().frame(height: 34)
-                summaryMetric(title: "最近速率",
-                              value: store.lastTempRecord.map { String(format: "%.2f U/h", $0.rate) } ?? "—")
-            }
-            .padding(.vertical, 4)
         }
+        .padding(.vertical, 2)
     }
 
     private var todayTempCount: Int {
@@ -173,18 +166,6 @@ struct HistoryView: View {
         return store.tempRecords.filter {
             calendar.isDateInToday($0.date) && $0.status != .failed && $0.status != .cancelled
         }.count
-    }
-
-    private func summaryMetric(title: String, value: String) -> some View {
-        VStack(spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 17, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity)
     }
 }
 

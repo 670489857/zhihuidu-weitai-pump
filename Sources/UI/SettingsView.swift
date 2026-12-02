@@ -195,26 +195,29 @@ struct SettingsView: View {
     private var profileCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "大剂量速度", caption: "只影响推进速度，不影响总量。")
+                CardTitle(title: "大剂量速度", caption: "只影响推进速度，不影响总量；与 Equil 参数页一致。")
 
-                HStack {
-                    Text("速度")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("大剂量速度", selection: $bolus.profile.speed) {
-                        ForEach(BolusSpeed.allCases) { speed in
-                            Text(speed.title).tag(speed)
+                HStack(spacing: 8) {
+                    ForEach(BolusSpeed.allCases) { speed in
+                        Button {
+                            bolus.profile.speed = speed
+                        } label: {
+                            Text(speed.title)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(speed == bolus.profile.speed ? Color.white : AppTheme.accent)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                                .background(speed == bolus.profile.speed ? AppTheme.accent : AppTheme.accent.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
+                        .buttonStyle(.plain)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 180)
                 }
 
                 Text(bolus.profile.speed.detail)
-                    .font(.caption2)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
