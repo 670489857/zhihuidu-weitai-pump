@@ -34,6 +34,7 @@ struct BolusProfile: Equatable {
     var dia: Double
     var speed: BolusSpeed
     var basalRate: Double
+    var maxBasalLimit: Double
 
     init(icr: Double = 10.0,
          isf: Double = 2.5,
@@ -41,7 +42,8 @@ struct BolusProfile: Equatable {
          maxBolus: Double = 10.0,
          dia: Double = 4.0,
          speed: BolusSpeed = .normal,
-         basalRate: Double = 0.85) {
+         basalRate: Double = 0.85,
+         maxBasalLimit: Double = 5.0) {
         self.icr = icr
         self.isf = isf
         self.target = target
@@ -49,20 +51,26 @@ struct BolusProfile: Equatable {
         self.dia = dia
         self.speed = speed
         self.basalRate = basalRate
+        self.maxBasalLimit = maxBasalLimit
     }
 
     static let standard = BolusProfile()
 
-    /// 单次大剂量的内置硬上限，避免误填；不再暴露为用户参数。
-    var safeMaxBolus: Double { 20.0 }
+    /// 单次大剂量的可调硬上限，范围 1–25 U，由设置页维护。
+    var safeMaxBolus: Double { min(max(maxBolus, 1.0), 25.0) }
 
-    /// 临时基础率的基准值。
-    var safeBasalRate: Double { min(max(0.05, basalRate), 5.0) }
+    /// 临时基础率的基准值；上限由设置页维护，范围 0.5–15 U/h。
+    var safeBasalRate: Double {
+        min(max(0.05, basalRate), safeMaxBasalRate)
+    }
+
+    /// 用户可调的临时基础率上限。
+    var safeMaxBasalRate: Double { min(max(maxBasalLimit, 0.5), 15.0) }
 }
 
 extension BolusProfile: Codable {
     enum CodingKeys: String, CodingKey {
-        case icr, isf, target, maxBolus, dia, speed, basalRate
+        case icr, isf, target, maxBolus, dia, speed, basalRate, maxBasalLimit
     }
 
     init(from decoder: Decoder) throws {
@@ -75,6 +83,7 @@ extension BolusProfile: Codable {
         dia = try container.decodeIfPresent(Double.self, forKey: .dia) ?? fallback.dia
         speed = try container.decodeIfPresent(BolusSpeed.self, forKey: .speed) ?? fallback.speed
         basalRate = try container.decodeIfPresent(Double.self, forKey: .basalRate) ?? fallback.basalRate
+        maxBasalLimit = try container.decodeIfPresent(Double.self, forKey: .maxBasalLimit) ?? fallback.maxBasalLimit
     }
 
     func encode(to encoder: Encoder) throws {
@@ -86,6 +95,7 @@ extension BolusProfile: Codable {
         try container.encode(dia, forKey: .dia)
         try container.encode(speed, forKey: .speed)
         try container.encode(basalRate, forKey: .basalRate)
+        try container.encode(maxBasalLimit, forKey: .maxBasalLimit)
     }
 }
 
@@ -297,7 +307,7 @@ enum TempBasalCalculator {
         case .percent:
             rate = basal * percent / 100
         case .absolute:
-            rate = min(max(draft.absoluteRate, 0), 5)
+            rate = min(max(draft.absoluteRate, 0), profile.safeMaxBasalRate)
         }
 
         let hours = min(max(draft.hours, 0.5), 24)

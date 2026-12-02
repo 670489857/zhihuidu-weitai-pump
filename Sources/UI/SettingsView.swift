@@ -13,6 +13,8 @@ struct SettingsView: View {
     @State private var tempMinutesText = "30"
     @State private var squareUnitsText = "1"
     @State private var squareMinutesText = "60"
+    @State private var maxBolusText = "10"
+    @State private var maxBasalText = "5"
 
     @State private var pendingBolusPlan: BolusPlan?
     @State private var pendingTempPlan: TempBasalPlan?
@@ -27,7 +29,8 @@ struct SettingsView: View {
                 bolusCard
                 tempBasalCard
                 squareBolusCard
-                profileCard
+                maxBolusCard
+                maxBasalCard
                 deliveryCard
                 connectionCard
                 passwordCard
@@ -56,6 +59,8 @@ struct SettingsView: View {
         }
         .onAppear {
             password = PairingStore.shared.password ?? ""
+            maxBolusText = String(format: "%.2f", bolus.profile.safeMaxBolus)
+            maxBasalText = String(format: "%.2f", bolus.profile.safeMaxBasalRate)
         }
         .sheet(isPresented: $showPairWizard) {
             PairWizardView()
@@ -117,8 +122,7 @@ struct SettingsView: View {
                     sendQuickBolus()
                 }
 
-                Text(String(format: "普通波形 · 步长 0.10 U · %@ · %@",
-                            bolus.profile.speed.title, bolus.profile.speed.detail))
+                Text("普通波形 · 步长 0.10 U · 输注速率由泵决定")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
@@ -472,36 +476,60 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 个人参数
+    // MARK: - 安全上限
 
-    private var profileCard: some View {
+    private var maxBolusCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "大剂量速度", caption: "只影响推进速度，不影响总量；与 Equil 参数页一致。")
+                CardTitle(title: "允许的最大大剂量值 [U]", caption: "1 - 25 U，超过会被截断")
 
-                HStack(spacing: 8) {
-                    ForEach(BolusSpeed.allCases) { speed in
-                        Button {
-                            bolus.profile.speed = speed
-                        } label: {
-                            Text(speed.title)
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(speed == bolus.profile.speed ? Color.white : AppTheme.accent)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 38)
-                                .background(speed == bolus.profile.speed ? AppTheme.accent : AppTheme.accent.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
+                FieldShell {
+                    TextField("10", text: $maxBolusText)
+                        .keyboardType(.decimalPad)
+                        .monospacedDigit()
+                        .onChange(of: maxBolusText) { applyMaxBolus($0) }
                 }
 
-                Text(bolus.profile.speed.detail)
+                Text(String(format: "当前上限：%.2f U", bolus.profile.safeMaxBolus))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private var maxBasalCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "最大基础率 [U/H]", caption: "0.5 - 15.0 U/H，App 侧上限")
+
+                FieldShell {
+                    TextField("5", text: $maxBasalText)
+                        .keyboardType(.decimalPad)
+                        .monospacedDigit()
+                        .onChange(of: maxBasalText) { applyMaxBasal($0) }
+                }
+
+                Text(String(format: "当前上限：%.2f U/h · 临时基础率不会超过此值", bolus.profile.safeMaxBasalRate))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                Text("这个上限只在本 App 内生效，不会写入泵。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func applyMaxBolus(_ text: String) {
+        guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              (1...25).contains(value) else { return }
+        bolus.profile.maxBolus = (value * 100).rounded() / 100
+    }
+
+    private func applyMaxBasal(_ text: String) {
+        guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              (0.5...15).contains(value) else { return }
+        bolus.profile.maxBasalLimit = (value * 100).rounded() / 100
     }
 
     // MARK: - 下发开关
