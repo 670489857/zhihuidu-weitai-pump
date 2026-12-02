@@ -119,7 +119,7 @@ struct SettingsView: View {
         } header: {
             Text("泵与连接")
         } footer: {
-            Text("配对密码为 6 位数字，不能是 000000。清除只影响本机保存，泵端解绑需写入密码 0。")
+            Text("配对密码为 6 位数字，不能是 000000。配对时会写入泵并回读校验；清除只影响本机保存。")
         }
     }
 
@@ -232,7 +232,7 @@ struct AboutView: View {
                     SectionTitle(text: "当前实现")
                     VStack(alignment: .leading, spacing: 10) {
                         bullet("BLE 扫描（设备名含 Equil）、连接、GATT 发现与通知订阅")
-                        bullet("6 位配对密码录入、校验与 Keychain 保存（首次配对可自定义）")
+                        bullet("6 位配对密码录入、校验、Keychain 保存与 BLE 写入/回读确认")
                         bullet(EquilProtocolStatus.transport)
                         bullet(EquilProtocolStatus.frame)
                         bullet(EquilProtocolStatus.commands)
@@ -243,7 +243,7 @@ struct AboutView: View {
                 Card {
                     SectionTitle(text: "安全边界")
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("v0.2 仍为只读版本：不发送基础率、大剂量、临时基础率、排气、回退等任何输注或执行指令。")
+                        Text("v0.2 仅发送查询与配对命令，不发送基础率、大剂量、临时基础率、排气、回退等任何输注指令。")
                         Text("本应用仅用于科研与工程验证，不构成医疗器械，不用于临床诊疗或患者自我管理。")
                         Text("如接入真实泵，请先在台架环境验证帧层、校验和与命令语义，并保留泵端物理急停手段。")
                     }

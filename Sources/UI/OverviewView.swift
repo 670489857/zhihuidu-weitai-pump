@@ -121,8 +121,8 @@ struct OverviewView: View {
             }
             .padding(.top, 12)
 
-            if ble.pairingState == .awaitingPump {
-                Text("密码已保存，但写入泵的鉴权命令尚未接通。本版本不会假装配对成功。")
+            if ble.pairingState == .failed {
+                Text(ble.pairingDetail)
                     .font(.caption)
                     .foregroundStyle(AppTheme.warning)
                     .padding(.top, 12)

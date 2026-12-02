@@ -14,7 +14,10 @@ enum PairingState: String {
     case unpaired = "未配对"
     case linkReady = "链路已建立"
     case awaitingPump = "等待泵鉴权"
+    case querying = "读取泵信息"
+    case writing = "写入配对密码"
     case paired = "已配对"
+    case failed = "配对失败"
 }
 
 struct PairingStep: Identifiable {
@@ -55,23 +58,35 @@ final class EquilBLEManager: NSObject, ObservableObject {
     @Published var connectedName: String?
     @Published var notifyReady = false
     @Published var pairingState: PairingState = .unpaired
+    @Published var pairingDetail = "尚未开始配对"
     @Published var hasStoredPassword = PairingStore.shared.hasPassword
     @Published var log: [String] = []
 
     private(set) var activePassword: String?
+    private(set) var deviceInfo: EquilDeviceInfo?
 
     var pairingSteps: [PairingStep] {
         let hasPassword = activePassword != nil || hasStoredPassword
-        let connected = linkState == .connected
         return [
-            PairingStep(title: "蓝牙连接", detail: connected ? "已连接 \(connectedName ?? "泵")" : "等待连接",
-                        status: connected ? .done : .todo),
-            PairingStep(title: "数据通道", detail: notifyReady ? "通知已订阅" : "等待订阅",
+            PairingStep(title: "蓝牙连接",
+                        detail: linkState == .connected ? "已连接 \(connectedName ?? "泵")" : "等待连接",
+                        status: linkState == .connected ? .done : .todo),
+            PairingStep(title: "数据通道",
+                        detail: notifyReady ? "通知已订阅" : "等待订阅",
                         status: notifyReady ? .done : .todo),
-            PairingStep(title: "配对密码", detail: hasPassword ? "已保存 6 位密码" : "尚未设置",
-                        status: hasPassword ? .done : .todo),
-            PairingStep(title: "泵鉴权", detail: "写入密码并校验泵返回",
-                        status: pairingState == .paired ? .done : (notifyReady && hasPassword ? .blocked : .todo))
+            PairingStep(title: "读取泵信息",
+                        detail: deviceInfo.map { "model=\($0.model)" } ?? "等待泵返回",
+                        status: deviceInfo != nil ? .done : (notifyReady ? .doing : .todo)),
+            PairingStep(title: "配对鉴权",
+                        detail: pairingDetail,
+                        status: {
+                            switch pairingState {
+                            case .paired: return .done
+                            case .failed: return .blocked
+                            case .awaitingPump, .querying, .writing: return .doing
+                            case .unpaired, .linkReady: return hasPassword ? .todo : .blocked
+                            }
+                        }())
         ]
     }
 
@@ -80,6 +95,23 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var activePeripheral: CBPeripheral?
     private var writeCharacteristic: CBCharacteristic?
     private var includeAllDevices = false
+
+    private var frameEnabled = true
+    private var rxUnpacker = EquilFrameCodec.Unpacker()
+    private var rawBuffer: [UInt8] = []
+
+    private var rxPayload: [UInt8] = []
+    private var rxOffset: Int = -1
+    private var rxLength: Int = 0
+    private var rxSourcePort: UInt8 = 0
+    private var rxTargetPort: UInt8 = 0
+    private var rxChecksum: UInt16 = 0
+
+    private var commandIdentity: UInt8 = 0
+    private var isPairingBusy = false
+    private var confirmWorkItem: DispatchWorkItem?
+    private var timeoutWorkItem: DispatchWorkItem?
+    private var pairingStartWorkItem: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -111,6 +143,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     func connect(_ device: DiscoveredDevice, password: String? = nil) {
         guard let peripheral = peripherals[device.id] else { return }
+
         if let password = password {
             if PairingStore.shared.save(password) {
                 activePassword = password
@@ -124,12 +157,17 @@ final class EquilBLEManager: NSObject, ObservableObject {
             hasStoredPassword = true
             appendLog("使用已保存的配对密码")
         }
+
         central.stopScan()
         isScanning = false
         activePeripheral = peripheral
         peripheral.delegate = self
         linkState = .connecting
         pairingState = .unpaired
+        deviceInfo = nil
+        isPairingBusy = false
+        rxUnpacker.reset()
+        rawBuffer.removeAll()
         appendLog("连接 \(device.name) …")
         central.connect(peripheral, options: nil)
     }
@@ -138,10 +176,14 @@ final class EquilBLEManager: NSObject, ObservableObject {
         guard PairingStore.shared.save(password) else { return false }
         activePassword = password
         hasStoredPassword = true
-        if notifyReady {
-            pairingState = .awaitingPump
-        }
         appendLog("配对密码已更新（6 位）")
+        if notifyReady {
+            pairingState = .linkReady
+            pairingDetail = "密码已更新，准备重新配对"
+            isPairingBusy = false
+            deviceInfo = nil
+            schedulePairingStart()
+        }
         return true
     }
 
@@ -149,7 +191,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         PairingStore.shared.clear()
         activePassword = nil
         hasStoredPassword = false
-        pairingState = notifyReady ? .linkReady : .unpaired
+        if notifyReady {
+            pairingState = .linkReady
+            pairingDetail = "尚未设置配对密码"
+        }
         appendLog("已清除本机保存的配对密码")
     }
 
@@ -166,6 +211,228 @@ final class EquilBLEManager: NSObject, ObservableObject {
         log.removeAll()
     }
 
+    // MARK: - Pairing
+
+    private func schedulePairingStart() {
+        pairingStartWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.startPairingIfPossible()
+        }
+        pairingStartWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    private func startPairingIfPossible() {
+        guard linkState == .connected, notifyReady else { return }
+        guard let password = activePassword ?? PairingStore.shared.password else {
+            pairingState = .linkReady
+            pairingDetail = "尚未设置配对密码"
+            return
+        }
+        guard !isPairingBusy else { return }
+
+        activePassword = password
+        isPairingBusy = true
+        pairingState = .awaitingPump
+        pairingDetail = "正在读取泵信息…"
+        appendLog("配对：开始读取泵信息")
+
+        queryDevice()
+        scheduleTimeout(seconds: 4, message: "泵未响应查询，请确认已靠近并处于广播状态")
+    }
+
+    private func queryDevice() {
+        sendCommand(operation: 2, parameter: 0, data: [0, 0, 0, 0],
+                    sourcePort: 0, targetPort: 0, mode: 0)
+        pairingState = .querying
+        pairingDetail = "已发送查询，等待泵返回设备信息"
+    }
+
+    private func writePassword(_ info: EquilDeviceInfo) {
+        guard let password = activePassword else { return }
+        var updated = info
+        updated.model = Int32(PairingStore.encodedValue(password))
+
+        appendLog("配对：写入密码 model=\(updated.model)")
+        sendCommand(operation: 1, parameter: 0, data: updated.bytes(),
+                    sourcePort: 0, targetPort: 0, mode: 0)
+
+        pairingState = .writing
+        pairingDetail = "已发送配对密码，等待泵确认…"
+
+        confirmWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isPairingBusy else { return }
+            self.appendLog("配对：密码已发送，回读确认")
+            self.queryDevice()
+        }
+        confirmWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+        scheduleTimeout(seconds: 4, message: "泵未确认配对密码")
+    }
+
+    private func handleDeviceInfo(_ info: EquilDeviceInfo) {
+        deviceInfo = info
+        appendLog("配对：泵信息 id=\(hex(info.id)) model=\(info.model) version=\(info.version) capacity=\(info.capacity)")
+
+        guard let password = activePassword else { return }
+        let expected = Int32(PairingStore.encodedValue(password))
+
+        if info.model == expected {
+            completePairing()
+            return
+        }
+
+        if info.model == 0 {
+            if pairingState == .writing {
+                // 已经写过一次但泵仍返回 0，不再重复写，避免循环
+                failPairing("泵返回的 model 仍为 0，写入未生效")
+            } else {
+                writePassword(info)
+            }
+            return
+        }
+
+        if info.model != expected {
+            failPairing("泵已设置过其它密码（model=\(info.model)），请向原配对端确认密码")
+        }
+    }
+
+    private func completePairing() {
+        isPairingBusy = false
+        confirmWorkItem?.cancel()
+        timeoutWorkItem?.cancel()
+        pairingState = .paired
+        pairingDetail = "配对成功，密码与泵一致"
+        appendLog("配对成功：密码与泵一致")
+    }
+
+    private func failPairing(_ message: String) {
+        isPairingBusy = false
+        confirmWorkItem?.cancel()
+        timeoutWorkItem?.cancel()
+        pairingState = .failed
+        pairingDetail = message
+        appendLog("配对失败：\(message)")
+    }
+
+    private func scheduleTimeout(seconds: Double, message: String) {
+        timeoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isPairingBusy else { return }
+            self.failPairing(message)
+        }
+        timeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    // MARK: - Send / receive
+
+    private func sendCommand(operation: UInt8, parameter: UInt8, data: [UInt8],
+                             sourcePort: UInt8, targetPort: UInt8, mode: UInt8) {
+        guard let peripheral = activePeripheral, let characteristic = writeCharacteristic else {
+            appendLog("发送失败：数据通道未就绪")
+            return
+        }
+
+        let payload: [UInt8] = [operation, parameter] + data
+        let packets = EquilDevComm.makePackets(payload: payload,
+                                               sourcePort: sourcePort,
+                                               targetPort: targetPort,
+                                               mode: mode,
+                                               identity: commandIdentity)
+        commandIdentity = (commandIdentity + 1) & 0x3F
+
+        for packet in packets {
+            let framed = frameEnabled ? EquilFrameCodec.pack(packet) : packet
+            let type: CBCharacteristicWriteType =
+                characteristic.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+            peripheral.writeValue(Data(framed), for: characteristic, type: type)
+            appendLog("TX \(framed.count)B \(hex(framed))")
+        }
+    }
+
+    private func handleNotification(_ data: [UInt8]) {
+        if frameEnabled {
+            let frames = rxUnpacker.feed(data)
+            for frame in frames {
+                handlePacket(frame)
+            }
+        } else {
+            rawBuffer.append(contentsOf: data)
+            while rawBuffer.count >= 3 {
+                let length = Int(rawBuffer[2])
+                guard length >= 6, length <= 16 else {
+                    rawBuffer.removeFirst()
+                    continue
+                }
+                guard rawBuffer.count >= length else { break }
+                let packet = Array(rawBuffer[0..<length])
+                rawBuffer.removeFirst(length)
+                handlePacket(packet)
+            }
+        }
+    }
+
+    private func handlePacket(_ packetBytes: [UInt8]) {
+        guard let packet = EquilDevComm.parse(packetBytes) else {
+            appendLog("RX 非法包 \(hex(packetBytes))")
+            return
+        }
+
+        appendLog("RX \(packetBytes.count)B \(hex(packetBytes))")
+
+        if packet.offset == 0 {
+            rxPayload = packet.data
+            rxOffset = Int(packet.offset)
+            rxLength = Int(packet.length)
+            rxSourcePort = packet.sourcePort ?? 0
+            rxTargetPort = packet.targetPort ?? 0
+            rxChecksum = packet.checksum ?? 0
+        } else {
+            let expected = rxOffset + rxLength - 6
+            guard Int(packet.offset) == expected else {
+                appendLog("RX 分片偏移不连续：期望 \(expected)，实际 \(packet.offset)")
+                resetReceiveBuffer()
+                return
+            }
+            rxPayload.append(contentsOf: packet.data)
+            rxOffset = Int(packet.offset)
+            rxLength = Int(packet.length)
+        }
+
+        guard packet.isEnding else { return }
+
+        var checksumInput: [UInt8] = [rxSourcePort, rxTargetPort, 0, 0]
+        checksumInput.append(contentsOf: rxPayload)
+        let calculated = EquilCRC.crc16(checksumInput)
+        if calculated != rxChecksum {
+            appendLog("RX 校验失败：期望 \(rxChecksum)，计算 \(calculated)")
+            resetReceiveBuffer()
+            return
+        }
+
+        let payload = rxPayload
+        resetReceiveBuffer()
+
+        guard payload.count >= 2 else { return }
+        let operation = payload[0]
+        let parameter = payload[1]
+        let data = Array(payload[2...])
+        appendLog("RX 解析 op=\(operation) param=\(parameter) data=\(data.count)B")
+
+        if rxSourcePort == 0, parameter == 0, let info = EquilDeviceInfo.parse(data) {
+            handleDeviceInfo(info)
+        }
+    }
+
+    private func resetReceiveBuffer() {
+        rxPayload.removeAll()
+        rxOffset = -1
+        rxLength = 0
+        rxChecksum = 0
+    }
+
     private func resetLink() {
         linkState = .idle
         connectedName = nil
@@ -173,6 +440,15 @@ final class EquilBLEManager: NSObject, ObservableObject {
         writeCharacteristic = nil
         activePeripheral = nil
         pairingState = .unpaired
+        pairingDetail = "连接已断开"
+        isPairingBusy = false
+        deviceInfo = nil
+        rxUnpacker.reset()
+        rawBuffer.removeAll()
+        resetReceiveBuffer()
+        confirmWorkItem?.cancel()
+        timeoutWorkItem?.cancel()
+        pairingStartWorkItem?.cancel()
     }
 
     private func appendLog(_ text: String) {
@@ -180,9 +456,18 @@ final class EquilBLEManager: NSObject, ObservableObject {
         formatter.dateFormat = "HH:mm:ss"
         let line = "\(formatter.string(from: Date()))  \(text)"
         log.insert(line, at: 0)
-        if log.count > 200 {
-            log.removeLast(log.count - 200)
+        if log.count > 300 {
+            log.removeLast(log.count - 300)
         }
+    }
+
+    private func matches(_ uuid: CBUUID, short: String) -> Bool {
+        let value = uuid.uuidString.uppercased()
+        return value == short || value.hasPrefix("0000\(short)-") || value.hasPrefix(short + "-")
+    }
+
+    private func hex(_ bytes: [UInt8]) -> String {
+        bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 
     private func stateText(_ state: CBManagerState) -> String {
@@ -195,10 +480,6 @@ final class EquilBLEManager: NSObject, ObservableObject {
         case .unknown: return "未知"
         @unknown default: return "未知"
         }
-    }
-
-    private func hexString(_ data: Data) -> String {
-        data.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 }
 
@@ -238,13 +519,16 @@ extension EquilBLEManager: CBCentralManagerDelegate {
         linkState = .connected
         connectedName = peripheral.name
         pairingState = .linkReady
+        pairingDetail = activePassword == nil ? "尚未设置配对密码" : "正在建立数据通道…"
         appendLog("已连接 \(peripheral.name ?? "设备")，开始发现服务")
         peripheral.discoverServices(nil)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         linkState = .failed
-        appendLog("连接失败：\(error?.localizedDescription ?? "未知错误")")
+        pairingState = .failed
+        pairingDetail = error?.localizedDescription ?? "连接失败"
+        appendLog("连接失败：\(pairingDetail)")
     }
 
     func centralManager(_ central: CBCentralManager,
@@ -275,16 +559,31 @@ extension EquilBLEManager: CBPeripheralDelegate {
             return
         }
         guard let characteristics = service.characteristics else { return }
+
+        let isFFE0 = matches(service.uuid, short: "FFE0")
+        let isF000 = matches(service.uuid, short: "F000")
+
         for characteristic in characteristics {
             guard EquilBLEManager.characteristicUUIDs.contains(characteristic.uuid) else { continue }
-            appendLog("发现特征 \(characteristic.uuid.uuidString)")
-            if characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate) {
-                peripheral.setNotifyValue(true, for: characteristic)
-                notifyReady = true
-            }
+            let isFFE1 = matches(characteristic.uuid, short: "FFE1")
+            let isF001 = matches(characteristic.uuid, short: "F001")
+
+            guard (isFFE0 && isFFE1) || (isF000 && isF001) else { continue }
+
+            // Android 端：FFE0/FFE1 使用 LibFrame 封装，F000/F001 使用裸 DevComm 包
+            frameEnabled = isFFE0
+            appendLog("使用 \(service.uuid.uuidString) / \(characteristic.uuid.uuidString)，帧封装=\(frameEnabled ? "开" : "关")")
+
             if characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse) {
                 writeCharacteristic = characteristic
             }
+            if characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate) {
+                peripheral.setNotifyValue(true, for: characteristic)
+            } else if let write = writeCharacteristic, write == characteristic {
+                peripheral.setNotifyValue(true, for: characteristic)
+            }
+
+            schedulePairingStart()
         }
     }
 
@@ -295,14 +594,9 @@ extension EquilBLEManager: CBPeripheralDelegate {
             appendLog("订阅失败：\(error.localizedDescription)")
             return
         }
+        notifyReady = true
         appendLog("已订阅 \(characteristic.uuid.uuidString)")
-        if let password = activePassword {
-            pairingState = .awaitingPump
-            appendLog("配对密码已就绪：\(password.count) 位（等待泵鉴权）")
-        } else {
-            pairingState = .linkReady
-            appendLog("尚未设置配对密码")
-        }
+        schedulePairingStart()
     }
 
     func peripheral(_ peripheral: CBPeripheral,
@@ -313,11 +607,7 @@ extension EquilBLEManager: CBPeripheralDelegate {
             return
         }
         guard let data = characteristic.value, !data.isEmpty else { return }
-        var note = "收到 \(data.count) 字节：\(hexString(data))"
-        if let body = EquilFrameCodec.unpack(frame: Array(data)), body.count <= 32 {
-            note += "（解帧 \(body.count) 字节）"
-        }
-        appendLog(note)
+        handleNotification([UInt8](data))
     }
 
     func peripheral(_ peripheral: CBPeripheral,

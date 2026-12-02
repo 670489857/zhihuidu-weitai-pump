@@ -68,7 +68,7 @@ struct PairingSheet: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
-                    Text("注意：本版本只完成密码录入与保存；真正写入泵的鉴权命令仍在协议层开发中，连接后会显示“等待泵鉴权”。")
+                    Text("配对会通过 BLE 向泵发送密码并回读校验。若泵已设置过其它密码，必须输入原密码；首次配对可自定义 6 位数字。")
                         .font(.caption)
                         .foregroundStyle(AppTheme.warning)
                 }
