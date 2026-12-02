@@ -162,7 +162,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
             appendLog("使用已保存的配对密码")
         }
 
-        if linkState == .connected, activePeripheral?.identifier == device.id {
+        if activePeripheral?.identifier == device.id, activePeripheral?.state == .connected {
+            central.stopScan()
+            isScanning = false
+            linkState = .connected
             appendLog("已连接，重新发起配对")
             retryPairing()
             return
