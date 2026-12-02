@@ -2,6 +2,7 @@ import SwiftUI
 
 struct OverviewView: View {
     @EnvironmentObject private var ble: EquilBLEManager
+    @EnvironmentObject private var bolus: BolusStore
     @State private var showPairWizard = false
     @State private var showSettings = false
     @State private var showLog = false
@@ -48,8 +49,16 @@ struct OverviewView: View {
                 .environmentObject(ble)
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView()
-                .environmentObject(ble)
+            NavigationStack {
+                SettingsView()
+                    .environmentObject(ble)
+                    .environmentObject(bolus)
+                    .toolbar {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button("关闭") { showSettings = false }
+                        }
+                    }
+            }
         }
         .sheet(isPresented: $showLog) {
             NavigationStack {
@@ -129,7 +138,10 @@ struct OverviewView: View {
             Row(label: "基础速率", value: "—", color: .primary),
             Row(label: "临时基础速率", value: "—", color: .primary),
             Row(label: "总输送量", value: "—", color: .primary),
-            Row(label: "最后一次注射", value: "—", color: .primary)
+            Row(label: "最后一次注射", value: lastBolusText, color: .primary),
+            Row(label: "今日大剂量", value: String(format: "%.2f U", bolus.todayTotal), color: .primary),
+            Row(label: "大剂量下发", value: bolus.liveDeliveryEnabled ? "真实" : "干跑",
+                color: bolus.liveDeliveryEnabled ? .red : .orange)
         ]
     }
 
@@ -170,6 +182,13 @@ struct OverviewView: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
         return formatter.string(from: date)
+    }
+
+    private var lastBolusText: String {
+        guard let record = bolus.lastRecord else { return "—" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd HH:mm"
+        return String(format: "%.2f U · %@", record.total, formatter.string(from: record.date))
     }
 
     // MARK: - 动作方格

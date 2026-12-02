@@ -4,24 +4,41 @@
 
 > 说明：GitHub 仓库名只接受 ASCII 字符，因此仓库 slug 使用 `zhihuidu-weitai-pump`；App 显示名为「微泰科研泵」。
 
-## 当前状态（v0.2）
+## 当前状态（v0.3）
 
-- ✅ iOS 16+，SwiftUI，暗色医疗风界面
+- ✅ iOS 16+，SwiftUI，暗色医疗风界面，四个页签：概览 / 大剂量 / 记录 / 设置
 - ✅ BLE 扫描（广播名包含 `Equil`）、连接、GATT 服务/特征发现、通知订阅、RSSI 与通信日志
-- ✅ 配对流程：6 位配对密码录入、格式校验（非全 0）、Keychain 保存、配对进度清单
-- ✅ 配对写入：按厂商 midware 源码实现 LibFrame 0x2D/0x2F 帧、DevComm 16 字节分包、CRC8/CRC16、EntityDevice 序列化；连接后自动「查询泵信息 → 写入密码 → 回读确认」
-- ⚠️ 上述帧层与配对命令**尚未在真实泵上验证**，首次连接请保留泵端物理急停/断开手段，并以通信日志为准
-- ✅ 仅保留「概览 / 设置」两个页签，无演示数据、无个人参数、无基础率/大剂量/记录页
-- ✅ 概览只显示真实连接状态、配对流程、泵返回的设备信息与通信日志
-- ⚠️ **仅配对版本：除查询与配对命令外，不发送任何输注/执行指令**（基础率、大剂量、临时基础率、排气、回退均未开放）
-- ⚠️ 帧层（DevComm/LibFrame/校验）已按源码实现，但尚未真机校准，详见 `Docs/ProtocolNotes.md`
+- ✅ 配对流程：6 位配对密码录入、格式校验（非全 0）、Keychain 保存、配对写入与回读确认
+- ✅ 配对写入：按厂商 midware 源码实现 LibFrame 0x2D/0x2F 帧、DevComm 16 字节分包、CRC8/CRC16、EntityDevice 序列化
+- ✅ 大剂量：计算器（碳水 / 血糖 / IOB、ICR / ISF / 目标 / 上限）、手动输入、扩展大剂量（立即比例 + 时长）、速度、按住确认、本地记录与统计
+- ⚠️ 大剂量下发**默认干跑**：只生成命令与通信日志，不写泵；在「设置 → 大剂量下发」里手动打开「允许真实下发」才会发送
+- ⚠️ 大剂量命令的 op/param/字段布局按 EntityMessage 约定扩展，**尚未真机核对**；首次联调请保持干跑，用日志逐帧比对
+- ⚠️ 帧层与配对命令尚未在真实泵上验证，首次连接请保留泵端物理急停/断开手段
 
 ## 功能
 
 | 模块 | 内容 |
 |---|---|
-| 概览 | 链路状态、配对流程、泵设备信息、通信事件 |
-| 设置 | 蓝牙连接、配对密码、通信日志、关于与免责声明 |
+| 概览 | 链路状态、配对流程、泵设备信息、最后一次大剂量、今日总量、通信事件 |
+| 大剂量 | 计算器、手动、扩展大剂量（双波）、速度、摘要、按住确认、干跑/真实下发、状态回执 |
+| 记录 | 大剂量历史、筛选（全部 / 已下发 / 干跑 / 失败）、今日总量与次数、滑动删除 |
+| 设置 | 蓝牙连接、配对密码、大剂量参数（ICR/ISF/目标/上限/DIA/速度）、真实下发开关、记录清理、通信日志、关于 |
+
+## 大剂量命令
+
+`EquilDeliveryCommand.bolus` 生成 `EntityMessage`：
+
+```
+payload = [operation, parameter] + data
+operation = 1 (SET)
+parameter = 3 (大剂量)
+data (12 字节, int32 小端):
+  [0..3]   立即量, 0.001 U
+  [4..7]   扩展量, 0.001 U
+  [8..11]  扩展时长, 分钟
+```
+
+停止大剂量为同一 op/param、三字段全 0。首次真机联调前请勿打开真实下发。
 
 ## 构建
 
@@ -55,10 +72,11 @@ xcodebuild -project ZhihuiduWeitaiPump.xcodeproj \
 ```
 Sources/
   App/        入口
-  BLE/        CoreBluetooth 链路（F000/FFE0 + F001/FFE1）
-  Protocol/   LibFrame / DevComm / CRC / EntityDevice 实现
+  BLE/        CoreBluetooth 链路（F000/FFE0 + F001/FFE1）与大剂量下发状态机
+  Models/     大剂量参数、计算器、记录与本地存储
+  Protocol/   LibFrame / DevComm / CRC / EntityDevice / 大剂量命令
   Pairing/    配对密码校验与 Keychain 存储
-  UI/         概览、扫描、配对、设置
+  UI/         概览、大剂量、确认、记录、设置、配对
 Docs/ProtocolNotes.md   Android 包与传输层逆向记录
 .github/workflows/      macOS 构建 IPA
 ```

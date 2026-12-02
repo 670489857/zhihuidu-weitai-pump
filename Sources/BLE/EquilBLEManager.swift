@@ -20,6 +20,29 @@ enum PairingState: String {
     case failed = "配对失败"
 }
 
+enum BolusDeliveryState: Equatable {
+    case idle
+    case dryRun
+    case sending
+    case accepted
+    case failed(String)
+
+    var title: String {
+        switch self {
+        case .idle: return "未下发"
+        case .dryRun: return "干跑完成（未写入泵）"
+        case .sending: return "已发送，等待泵回执"
+        case .accepted: return "泵已回执"
+        case .failed(let reason): return reason
+        }
+    }
+
+    var isBusy: Bool {
+        if case .sending = self { return true }
+        return false
+    }
+}
+
 struct PairingStep: Identifiable {
     enum Status {
         case todo
@@ -65,6 +88,9 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     private(set) var activePassword: String?
     @Published private(set) var deviceInfo: EquilDeviceInfo?
+
+    @Published private(set) var bolusDeliveryState: BolusDeliveryState = .idle
+    @Published private(set) var lastBolusAt: Date?
 
     var pairingSteps: [PairingStep] {
         let hasPassword = activePassword != nil || hasStoredPassword
@@ -116,6 +142,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var confirmWorkItem: DispatchWorkItem?
     private var timeoutWorkItem: DispatchWorkItem?
     private var pairingStartWorkItem: DispatchWorkItem?
+    private var bolusCompletion: ((Result<Void, String>) -> Void)?
+    private var bolusTimeoutWorkItem: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -243,6 +271,114 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     func clearLog() {
         log.removeAll()
+    }
+
+    // MARK: - 大剂量
+
+    /// 下发大剂量。
+    /// - dryRun 为 true 时只在通信日志里打印完整 payload，不写 BLE。
+    /// - 实际下发依赖 `EquilDeliveryCommand` 的 op/param/字段布局，
+    ///   首次真机联调请先干跑核对。
+    func submitBolus(_ plan: BolusPlan,
+                     dryRun: Bool,
+                     completion: @escaping (Result<Void, String>) -> Void) {
+        guard linkState == .connected else {
+            completion(.failure("蓝牙未连接"))
+            return
+        }
+        guard pairingState == .paired else {
+            completion(.failure("泵尚未完成配对"))
+            return
+        }
+        guard plan.total > 0 else {
+            completion(.failure("大剂量总量为 0"))
+            return
+        }
+        guard bolusCompletion == nil else {
+            completion(.failure("上一条大剂量尚未结束"))
+            return
+        }
+
+        let command = EquilDeliveryCommand.bolus(plan)
+        appendLog("BOLUS \(String(format: "%.2f", plan.total))U "
+                  + "立即 \(String(format: "%.2f", plan.immediate))U "
+                  + "扩展 \(String(format: "%.2f", plan.extended))U/\(plan.durationMinutes)min")
+        appendLog("BOLUS payload \(command.payloadHex)")
+
+        guard !dryRun else {
+            bolusDeliveryState = .dryRun
+            appendLog("BOLUS 干跑：未写入泵")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                completion(.success(()))
+            }
+            return
+        }
+
+        bolusCompletion = completion
+        bolusDeliveryState = .sending
+        sendCommand(operation: command.operation,
+                    parameter: command.parameter,
+                    data: command.data,
+                    sourcePort: command.sourcePort,
+                    targetPort: command.targetPort,
+                    mode: command.mode)
+        scheduleBolusTimeout()
+    }
+
+    /// 停止大剂量 / 取消扩展段。同样遵循干跑开关。
+    func stopBolus(dryRun: Bool, completion: @escaping (Result<Void, String>) -> Void) {
+        guard linkState == .connected, pairingState == .paired else {
+            completion(.failure("泵未连接或未配对"))
+            return
+        }
+        let command = EquilDeliveryCommand.stopBolus()
+        appendLog("BOLUS STOP payload \(command.payloadHex)")
+        guard !dryRun else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                completion(.success(()))
+            }
+            return
+        }
+        bolusCompletion = completion
+        bolusDeliveryState = .sending
+        sendCommand(operation: command.operation,
+                    parameter: command.parameter,
+                    data: command.data,
+                    sourcePort: command.sourcePort,
+                    targetPort: command.targetPort,
+                    mode: command.mode)
+        scheduleBolusTimeout()
+    }
+
+    private func scheduleBolusTimeout() {
+        bolusTimeoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, let completion = self.bolusCompletion else { return }
+            self.bolusCompletion = nil
+            self.bolusDeliveryState = .failed("泵未回执大剂量命令（6 秒）")
+            self.appendLog("BOLUS 超时：泵未回执")
+            completion(.failure("泵未回执大剂量命令（6 秒）"))
+        }
+        bolusTimeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+    }
+
+    private func handleBolusResponse(operation: UInt8, data: [UInt8]) {
+        guard let completion = bolusCompletion else { return }
+        bolusTimeoutWorkItem?.cancel()
+        bolusCompletion = nil
+        bolusDeliveryState = .accepted
+        lastBolusAt = Date()
+        appendLog("BOLUS 泵回执 op=\(operation) data=\(data.count)B \(hex(data))")
+        completion(.success(()))
+    }
+
+    private func failPendingBolus(_ reason: String) {
+        guard let completion = bolusCompletion else { return }
+        bolusTimeoutWorkItem?.cancel()
+        bolusCompletion = nil
+        bolusDeliveryState = .failed(reason)
+        completion(.failure(reason))
     }
 
     // MARK: - Pairing
@@ -458,6 +594,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         let data = Array(payload[2...])
         appendLog("RX 解析 op=\(operation) param=\(parameter) data=\(data.count)B")
 
+        if parameter == EquilDeliveryCommand.bolusParameter {
+            handleBolusResponse(operation: operation, data: data)
+        }
+
         if rxSourcePort == 0, parameter == 0, let info = EquilDeviceInfo.parse(data) {
             handleDeviceInfo(info)
         }
@@ -488,6 +628,11 @@ final class EquilBLEManager: NSObject, ObservableObject {
         confirmWorkItem?.cancel()
         timeoutWorkItem?.cancel()
         pairingStartWorkItem?.cancel()
+        bolusTimeoutWorkItem?.cancel()
+        if bolusCompletion != nil {
+            failPendingBolus("连接已断开")
+        }
+        bolusCompletion = nil
     }
 
     private func appendLog(_ text: String) {

@@ -105,3 +105,26 @@ App 状态机：
 - 查询/写入 4 秒无响应则失败，不假装成功。
 
 尚未验证：真实泵的 FFE0 帧开关、逻辑设备地址、ACK 回包、EntityDevice 的 endian 与型号字段。首次真机测试应只做查询/配对，不同时进行输注。
+
+## v0.3 大剂量命令（仓库约定，待真机核对）
+
+仓库内的 SDK 层此前只接入 `PresenterSystem` 的查询与写 model 两条命令，
+没有附带厂商 `PresenterDelivery` 的参数常量与 `EntityRecord` 字段表。
+v0.3 的大剂量命令按 `EntityMessage` 的通用结构扩展：
+
+```
+payload = [operation, parameter] + data
+operation = 1 (SET)
+parameter = 3 (大剂量)
+data = 12 字节，int32 小端：
+  立即量（0.001 U） | 扩展量（0.001 U） | 扩展时长（分钟）
+```
+
+停止大剂量：同一 op/param，三个字段全 0。
+
+风险与联调要求：
+
+1. `parameter = 3` 是按 Delivery 参数顺序（0=模式、2=基础率、3=大剂量、4=临时基础率）取的仓库约定，必须与厂商 SDK 的 `parameter.Delivery` 常量表核对。
+2. 立即/扩展字段是否为 0.001 U、是否需要 `EntityRecord` 包裹，均需真机抓包确认。
+3. App 默认干跑：`BolusStore.liveDeliveryEnabled == false` 时只在通信日志打印 payload；确认页与设置页都显示该状态。
+4. 首次真机联调步骤：保持干跑 → 记录 payload → 用 Android 端同剂量下发的 `Write frame` 日志逐字节比对 → 一致后再打开真实下发，并在台架泵上先做 0.1 U 验证。

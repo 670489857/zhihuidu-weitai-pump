@@ -2,47 +2,46 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var ble: EquilBLEManager
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var bolus: BolusStore
 
     @State private var password = ""
     @State private var passwordMessage: String?
     @State private var showPairWizard = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 12) {
-                    connectionCard
-                    passwordCard
-                    toolsCard
+        ScrollView {
+            VStack(spacing: 12) {
+                connectionCard
+                passwordCard
+                profileCard
+                deliveryCard
+                recordsCard
+                toolsCard
 
-                    Text("版本 \(AppVersion.display) · 包名 com.zhihuidu.weitai.pump")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 8)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 32)
+                Text("版本 \(AppVersion.display) · 包名 com.zhihuidu.weitai.pump")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
             }
-            .background(AppTheme.background)
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-            .onAppear {
-                password = PairingStore.shared.password ?? ""
-            }
-            .sheet(isPresented: $showPairWizard) {
-                PairWizardView()
-                    .environmentObject(ble)
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+        }
+        .background(AppTheme.background)
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            password = PairingStore.shared.password ?? ""
+        }
+        .sheet(isPresented: $showPairWizard) {
+            PairWizardView()
+                .environmentObject(ble)
         }
     }
+
+    // MARK: - 连接
 
     private var connectionCard: some View {
         AapsCard {
@@ -93,6 +92,8 @@ struct SettingsView: View {
             }
         }
     }
+
+    // MARK: - 密码
 
     private var passwordCard: some View {
         AapsCard {
@@ -183,6 +184,101 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - 个人参数
+
+    private var profileCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "大剂量参数", caption: "计算器与手动输入共用；修改后立即生效。")
+
+                ProfileNumberRow(title: "碳水比 ICR", unit: "g/U", value: $bolus.profile.icr)
+                Divider().opacity(0.5)
+                ProfileNumberRow(title: "敏感系数 ISF", unit: "mmol/L/U", value: $bolus.profile.isf)
+                Divider().opacity(0.5)
+                ProfileNumberRow(title: "目标血糖", unit: "mmol/L", value: $bolus.profile.target)
+                Divider().opacity(0.5)
+                ProfileNumberRow(title: "最大大剂量", unit: "U", value: $bolus.profile.maxBolus)
+                Divider().opacity(0.5)
+                ProfileNumberRow(title: "作用时间 DIA", unit: "h", value: $bolus.profile.dia)
+
+                Divider()
+
+                HStack {
+                    Text("大剂量速度")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("大剂量速度", selection: $bolus.profile.speed) {
+                        ForEach(BolusSpeed.allCases) { speed in
+                            Text(speed.title).tag(speed)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 180)
+                }
+
+                Text(bolus.profile.speed.detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    // MARK: - 下发开关
+
+    private var deliveryCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(title: "大剂量下发", caption: "默认干跑，只生成命令与日志，不写泵。")
+
+                Toggle(isOn: $bolus.liveDeliveryEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("允许真实下发")
+                            .font(.subheadline.weight(.medium))
+                        Text(bolus.liveDeliveryEnabled ? "已开启：确认页会向泵写入" : "已关闭：确认页只做干跑")
+                            .font(.caption2)
+                            .foregroundStyle(bolus.liveDeliveryEnabled ? Color.red : Color.secondary)
+                    }
+                }
+                .tint(bolus.liveDeliveryEnabled ? .red : .green)
+
+                Callout(text: EquilDeliveryCommand.caveat,
+                        tone: bolus.liveDeliveryEnabled ? .critical : .warning)
+            }
+        }
+    }
+
+    // MARK: - 记录
+
+    private var recordsCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 10) {
+                CardTitle(title: "大剂量记录", caption: "只保存在本机，不上传。")
+
+                InfoRow(label: "记录条数", value: "\(bolus.records.count)")
+                InfoRow(label: "今日总量", value: String(format: "%.2f U", bolus.todayTotal))
+
+                if !bolus.records.isEmpty {
+                    Button {
+                        bolus.clearRecords()
+                    } label: {
+                        Text("清空全部大剂量记录")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 38)
+                            .background(Color.red.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    // MARK: - 工具
+
     private var toolsCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 0) {
@@ -223,6 +319,31 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+    }
+}
+
+private struct ProfileNumberRow: View {
+    let title: String
+    let unit: String
+    @Binding var value: Double
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            TextField("0", value: $value, format: .number)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .font(.system(.body, design: .rounded))
+                .monospacedDigit()
+                .frame(width: 86)
+            Text(unit)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
         }
     }
 }
@@ -273,6 +394,7 @@ struct AboutView: View {
                         CardTitle(title: "当前实现")
                         aboutBullet("BLE 扫描、连接、GATT 发现与通知订阅")
                         aboutBullet("6 位配对密码录入、校验、Keychain 保存与 BLE 写入/回读确认")
+                        aboutBullet("大剂量：计算器、手动输入、扩展大剂量、确认与本地记录")
                         aboutBullet(EquilProtocolStatus.transport)
                         aboutBullet(EquilProtocolStatus.frame)
                         aboutBullet(EquilProtocolStatus.commands)
@@ -282,9 +404,9 @@ struct AboutView: View {
                 AapsCard {
                     VStack(alignment: .leading, spacing: 8) {
                         CardTitle(title: "安全边界")
-                        Text("v\(AppVersion.short) 仅发送查询与配对命令，不发送基础率、大剂量、临时基础率、排气、回退等任何输注指令。")
-                        Text("本应用仅用于科研与工程验证，不构成医疗器械，不用于临床诊疗或患者自我管理。")
-                        Text("如接入真实泵，请先在台架环境验证帧层、校验和与命令语义，并保留泵端物理急停手段。")
+                        Text("大剂量下发默认处于「干跑」：只生成命令并写入通信日志，不向泵写入。需要在设置里手动打开「允许真实下发」才会发送。")
+                        Text("大剂量命令的 op/param/字段布局仍需首次真机联调核对；本应用仅用于科研与工程验证，不构成医疗器械，不用于临床诊疗或患者自我管理。")
+                        Text("接入真实泵前请先在台架环境验证帧层、校验和与命令语义，并保留泵端物理急停手段。")
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
