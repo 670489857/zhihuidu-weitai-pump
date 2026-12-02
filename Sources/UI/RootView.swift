@@ -20,6 +20,13 @@ struct RootView: View {
             }
 
             NavigationStack {
+                BasalView()
+            }
+            .tabItem {
+                Label("基础率", systemImage: "timer")
+            }
+
+            NavigationStack {
                 HistoryView()
             }
             .tabItem {

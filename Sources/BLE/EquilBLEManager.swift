@@ -91,6 +91,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     @Published private(set) var bolusDeliveryState: BolusDeliveryState = .idle
     @Published private(set) var lastBolusAt: Date?
+    @Published private(set) var tempBasalDeliveryState: BolusDeliveryState = .idle
+    @Published private(set) var lastTempBasalAt: Date?
 
     var pairingSteps: [PairingStep] {
         let hasPassword = activePassword != nil || hasStoredPassword
@@ -144,6 +146,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var pairingStartWorkItem: DispatchWorkItem?
     private var bolusCompletion: ((Result<Void, BolusDeliveryError>) -> Void)?
     private var bolusTimeoutWorkItem: DispatchWorkItem?
+    private var tempBasalCompletion: ((Result<Void, BolusDeliveryError>) -> Void)?
+    private var tempBasalTimeoutWorkItem: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -381,6 +385,116 @@ final class EquilBLEManager: NSObject, ObservableObject {
         completion(.failure(BolusDeliveryError(message: reason)))
     }
 
+    // MARK: - 临时基础率
+
+    func submitTempBasal(_ plan: TempBasalPlan,
+                         dryRun: Bool,
+                         completion: @escaping (Result<Void, BolusDeliveryError>) -> Void) {
+        guard linkState == .connected else {
+            completion(.failure("蓝牙未连接"))
+            return
+        }
+        guard pairingState == .paired else {
+            completion(.failure("泵尚未完成配对"))
+            return
+        }
+        guard plan.durationMinutes > 0 else {
+            completion(.failure("临时基础率时长为 0"))
+            return
+        }
+        guard tempBasalCompletion == nil else {
+            completion(.failure("上一条临时基础率尚未结束"))
+            return
+        }
+
+        let command = EquilDeliveryCommand.tempBasal(plan)
+        appendLog("TEMP \(plan.deliveryText) payload \(command.payloadHex)")
+
+        guard !dryRun else {
+            tempBasalDeliveryState = .dryRun
+            appendLog("TEMP 干跑：未写入泵")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                completion(.success(()))
+            }
+            return
+        }
+
+        tempBasalCompletion = completion
+        tempBasalDeliveryState = .sending
+        sendCommand(operation: command.operation,
+                    parameter: command.parameter,
+                    data: command.data,
+                    sourcePort: command.sourcePort,
+                    targetPort: command.targetPort,
+                    mode: command.mode)
+        scheduleTempBasalTimeout()
+    }
+
+    func cancelTempBasal(dryRun: Bool,
+                         completion: @escaping (Result<Void, BolusDeliveryError>) -> Void) {
+        guard linkState == .connected, pairingState == .paired else {
+            completion(.failure("泵未连接或未配对"))
+            return
+        }
+        guard tempBasalCompletion == nil else {
+            completion(.failure("上一条临时基础率尚未结束"))
+            return
+        }
+
+        let command = EquilDeliveryCommand.cancelTempBasal()
+        appendLog("TEMP CANCEL payload \(command.payloadHex)")
+
+        guard !dryRun else {
+            tempBasalDeliveryState = .dryRun
+            appendLog("TEMP 干跑：未写入泵")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                completion(.success(()))
+            }
+            return
+        }
+
+        tempBasalCompletion = completion
+        tempBasalDeliveryState = .sending
+        sendCommand(operation: command.operation,
+                    parameter: command.parameter,
+                    data: command.data,
+                    sourcePort: command.sourcePort,
+                    targetPort: command.targetPort,
+                    mode: command.mode)
+        scheduleTempBasalTimeout()
+    }
+
+    private func scheduleTempBasalTimeout() {
+        tempBasalTimeoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, let completion = self.tempBasalCompletion else { return }
+            self.tempBasalCompletion = nil
+            self.tempBasalDeliveryState = .failed("泵未回执临时基础率命令（6 秒）")
+            self.appendLog("TEMP 超时：泵未回执")
+            completion(.failure("泵未回执临时基础率命令（6 秒）"))
+        }
+        tempBasalTimeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+    }
+
+    private func handleTempBasalResponse(operation: UInt8, data: [UInt8]) {
+        guard let completion = tempBasalCompletion else { return }
+        tempBasalTimeoutWorkItem?.cancel()
+        tempBasalCompletion = nil
+        tempBasalDeliveryState = .accepted
+        lastTempBasalAt = Date()
+        appendLog("TEMP 泵回执 op=\(operation) data=\(data.count)B \(hex(data))")
+        completion(.success(()))
+    }
+
+    private func failPendingTempBasal(_ reason: String) {
+        guard let completion = tempBasalCompletion else { return }
+        tempBasalTimeoutWorkItem?.cancel()
+        tempBasalCompletion = nil
+        tempBasalDeliveryState = .failed(reason)
+        completion(.failure(BolusDeliveryError(message: reason)))
+    }
+
     // MARK: - Pairing
 
     private func schedulePairingStart() {
@@ -598,6 +712,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
             handleBolusResponse(operation: operation, data: data)
         }
 
+        if parameter == EquilDeliveryCommand.tempBasalParameter {
+            handleTempBasalResponse(operation: operation, data: data)
+        }
+
         if rxSourcePort == 0, parameter == 0, let info = EquilDeviceInfo.parse(data) {
             handleDeviceInfo(info)
         }
@@ -633,6 +751,11 @@ final class EquilBLEManager: NSObject, ObservableObject {
             failPendingBolus("连接已断开")
         }
         bolusCompletion = nil
+        tempBasalTimeoutWorkItem?.cancel()
+        if tempBasalCompletion != nil {
+            failPendingTempBasal("连接已断开")
+        }
+        tempBasalCompletion = nil
     }
 
     private func appendLog(_ text: String) {

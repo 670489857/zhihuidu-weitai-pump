@@ -72,6 +72,16 @@ struct BolusConfirmView: View {
         .interactiveDismissDisabled(isSubmitting)
     }
 
+    private var planSplitText: String {
+        guard plan.isExtended else { return "全部立即输注" }
+        let hours = Double(plan.durationMinutes) / 60
+        if plan.wave == .square {
+            return String(format: "方波 %.2f U / %.1f h", plan.extended, hours)
+        }
+        return String(format: "双波：立即 %.2f U + 扩展 %.2f U / %.1f h",
+                      plan.immediate, plan.extended, hours)
+    }
+
     // MARK: - 卡片
 
     private var amountCard: some View {
@@ -91,10 +101,7 @@ struct BolusConfirmView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text(plan.isExtended
-                     ? String(format: "立即 %.2f U · 扩展 %.2f U / %.1f h",
-                              plan.immediate, plan.extended, Double(plan.durationMinutes) / 60)
-                     : "全部立即输注")
+                Text(planSplitText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -106,6 +113,7 @@ struct BolusConfirmView: View {
             VStack(alignment: .leading, spacing: 10) {
                 CardTitle(title: "明细")
                 InfoRow(label: "总量", value: String(format: "%.2f U", plan.total))
+                InfoRow(label: "波形", value: plan.waveTitle)
                 InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
                 if plan.isExtended {
                     InfoRow(label: "扩展", value: String(format: "%.2f U", plan.extended))
@@ -196,6 +204,7 @@ struct BolusConfirmView: View {
                                  carbs: plan.carbs,
                                  glucose: plan.glucose,
                                  source: plan.source,
+                                 wave: plan.wave,
                                  status: .sending,
                                  note: dryRun ? "干跑" : "等待泵回执")
         let id = store.insert(record)

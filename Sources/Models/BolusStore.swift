@@ -12,6 +12,10 @@ final class BolusStore: ObservableObject {
         didSet { saveRecords() }
     }
 
+    @Published var tempRecords: [TempBasalRecord] {
+        didSet { saveTempRecords() }
+    }
+
     /// 真实下发开关。默认关闭，只做干跑；在设置里手动打开后才会向泵写入。
     @Published var liveDeliveryEnabled: Bool {
         didSet { defaults.set(liveDeliveryEnabled, forKey: Keys.liveDelivery) }
@@ -22,6 +26,7 @@ final class BolusStore: ObservableObject {
     private enum Keys {
         static let profile = "bolus.profile"
         static let records = "bolus.records"
+        static let tempRecords = "tempBasal.records"
         static let liveDelivery = "bolus.liveDelivery"
     }
 
@@ -40,6 +45,13 @@ final class BolusStore: ObservableObject {
             records = []
         }
 
+        if let data = UserDefaults.standard.data(forKey: Keys.tempRecords),
+           let decoded = try? JSONDecoder().decode([TempBasalRecord].self, from: data) {
+            tempRecords = decoded
+        } else {
+            tempRecords = []
+        }
+
         liveDeliveryEnabled = UserDefaults.standard.bool(forKey: Keys.liveDelivery)
     }
 
@@ -47,6 +59,10 @@ final class BolusStore: ObservableObject {
 
     var lastRecord: BolusRecord? {
         records.first
+    }
+
+    var lastTempRecord: TempBasalRecord? {
+        tempRecords.first
     }
 
     var todayTotal: Double {
@@ -86,6 +102,33 @@ final class BolusStore: ObservableObject {
         records.removeAll()
     }
 
+    // MARK: - 临时基础率记录
+
+    @discardableResult
+    func insertTemp(_ record: TempBasalRecord) -> UUID {
+        tempRecords.insert(record, at: 0)
+        if tempRecords.count > 500 {
+            tempRecords.removeLast(tempRecords.count - 500)
+        }
+        return record.id
+    }
+
+    func updateTemp(id: UUID, status: BolusRecord.Status, note: String? = nil) {
+        guard let index = tempRecords.firstIndex(where: { $0.id == id }) else { return }
+        tempRecords[index].status = status
+        if let note = note {
+            tempRecords[index].note = note
+        }
+    }
+
+    func deleteTemp(id: UUID) {
+        tempRecords.removeAll { $0.id == id }
+    }
+
+    func clearTempRecords() {
+        tempRecords.removeAll()
+    }
+
     private func trimRecords() {
         if records.count > 500 {
             records.removeLast(records.count - 500)
@@ -102,5 +145,10 @@ final class BolusStore: ObservableObject {
     private func saveRecords() {
         guard let data = try? JSONEncoder().encode(records) else { return }
         defaults.set(data, forKey: Keys.records)
+    }
+
+    private func saveTempRecords() {
+        guard let data = try? JSONEncoder().encode(tempRecords) else { return }
+        defaults.set(data, forKey: Keys.tempRecords)
     }
 }

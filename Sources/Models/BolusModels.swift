@@ -26,21 +26,70 @@ enum BolusSpeed: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct BolusProfile: Codable, Equatable {
-    var icr: Double = 10.0          // g/U
-    var isf: Double = 2.5           // mmol/L per U
-    var target: Double = 6.0        // mmol/L
-    var maxBolus: Double = 10.0     // U
-    var dia: Double = 4.0           // h
-    var speed: BolusSpeed = .normal
+struct BolusProfile: Equatable {
+    var icr: Double
+    var isf: Double
+    var target: Double
+    var maxBolus: Double
+    var dia: Double
+    var speed: BolusSpeed
+    var basalRate: Double
+
+    init(icr: Double = 10.0,
+         isf: Double = 2.5,
+         target: Double = 6.0,
+         maxBolus: Double = 10.0,
+         dia: Double = 4.0,
+         speed: BolusSpeed = .normal,
+         basalRate: Double = 0.85) {
+        self.icr = icr
+        self.isf = isf
+        self.target = target
+        self.maxBolus = maxBolus
+        self.dia = dia
+        self.speed = speed
+        self.basalRate = basalRate
+    }
 
     static let standard = BolusProfile()
 
     /// 计算器与手动输入的硬上限，避免误填。
     var safeMaxBolus: Double { max(0.5, maxBolus) }
+
+    /// 临时基础率的基准值。
+    var safeBasalRate: Double { min(max(0.05, basalRate), 5.0) }
 }
 
-// MARK: - 输入
+extension BolusProfile: Codable {
+    enum CodingKeys: String, CodingKey {
+        case icr, isf, target, maxBolus, dia, speed, basalRate
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = BolusProfile()
+        icr = try container.decodeIfPresent(Double.self, forKey: .icr) ?? fallback.icr
+        isf = try container.decodeIfPresent(Double.self, forKey: .isf) ?? fallback.isf
+        target = try container.decodeIfPresent(Double.self, forKey: .target) ?? fallback.target
+        maxBolus = try container.decodeIfPresent(Double.self, forKey: .maxBolus) ?? fallback.maxBolus
+        dia = try container.decodeIfPresent(Double.self, forKey: .dia) ?? fallback.dia
+        speed = try container.decodeIfPresent(BolusSpeed.self, forKey: .speed) ?? fallback.speed
+        basalRate = try container.decodeIfPresent(Double.self, forKey: .basalRate) ?? fallback.basalRate
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(icr, forKey: .icr)
+        try container.encode(isf, forKey: .isf)
+        try container.encode(target, forKey: .target)
+        try container.encode(maxBolus, forKey: .maxBolus)
+        try container.encode(dia, forKey: .dia)
+        try container.encode(speed, forKey: .speed)
+        try container.encode(basalRate, forKey: .basalRate)
+    }
+}
+
+// MARK: - 大剂量输入
 
 enum BolusInputMode: String, CaseIterable, Identifiable {
     case calculator
@@ -56,6 +105,34 @@ enum BolusInputMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// 大剂量波形：
+/// - normal：普通大剂量，全部立即
+/// - dual：双波，立即 + 扩展
+/// - square：方波，全部按持续时间输注
+enum BolusWave: String, Codable, CaseIterable, Identifiable {
+    case normal
+    case dual
+    case square
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .normal: return "普通"
+        case .dual: return "双波"
+        case .square: return "方波"
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .normal: return "全部立即输注"
+        case .dual: return "按比例拆成立即 + 扩展两段"
+        case .square: return "全部按设定时长持续输注"
+        }
+    }
+}
+
 struct BolusDraft {
     var mode: BolusInputMode = .calculator
 
@@ -65,12 +142,12 @@ struct BolusDraft {
 
     var manualUnits: Double = 0
 
-    var extendedEnabled = false
-    var immediatePercent: Double = 50   // 0...100，立即输注占比
+    var wave: BolusWave = .normal
+    var immediatePercent: Double = 50   // 0...100，双波时的立即占比
     var extendedHours: Double = 2       // 0.5...8
 }
 
-// MARK: - 结果
+// MARK: - 大剂量结果
 
 enum BolusSource: String, Codable {
     case calculator
@@ -85,12 +162,21 @@ struct BolusPlan: Equatable {
     var carbs: Double?
     var glucose: Double?
     var source: BolusSource
+    var wave: BolusWave
 
     var isExtended: Bool { extended > 0.0001 }
 
     var immediatePercent: Double {
         guard total > 0 else { return 0 }
         return immediate / total * 100
+    }
+
+    var waveTitle: String {
+        switch wave {
+        case .normal: return "普通大剂量"
+        case .dual: return "双波大剂量"
+        case .square: return "方波大剂量"
+        }
     }
 }
 
@@ -126,11 +212,20 @@ enum BolusCalculator {
         var extended = 0.0
         var duration = 0
 
-        if draft.extendedEnabled, total > 0 {
-            let percent = min(max(draft.immediatePercent, 0), 100)
-            immediate = roundToHundredth(total * percent / 100)
-            extended = roundToHundredth(total - immediate)
-            duration = Int((draft.extendedHours * 60).rounded())
+        if total > 0 {
+            switch draft.wave {
+            case .normal:
+                break
+            case .dual:
+                let percent = min(max(draft.immediatePercent, 0), 100)
+                immediate = roundToHundredth(total * percent / 100)
+                extended = roundToHundredth(total - immediate)
+                duration = Int((draft.extendedHours * 60).rounded())
+            case .square:
+                immediate = 0
+                extended = total
+                duration = Int((draft.extendedHours * 60).rounded())
+            }
         }
 
         return BolusPlan(
@@ -140,12 +235,78 @@ enum BolusCalculator {
             durationMinutes: duration,
             carbs: draft.mode == .calculator ? draft.carbs : nil,
             glucose: draft.mode == .calculator ? draft.glucose : nil,
-            source: draft.mode == .calculator ? .calculator : .manual
+            source: draft.mode == .calculator ? .calculator : .manual,
+            wave: draft.wave
         )
     }
 
     static func roundToHundredth(_ value: Double) -> Double {
         (value * 100).rounded() / 100
+    }
+}
+
+// MARK: - 临时基础率
+
+enum TempBasalMode: String, Codable, CaseIterable, Identifiable {
+    case percent
+    case absolute
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .percent: return "百分比"
+        case .absolute: return "绝对值"
+        }
+    }
+}
+
+struct TempBasalDraft {
+    var mode: TempBasalMode = .percent
+    var percent: Double = 100
+    var absoluteRate: Double = 0.85
+    var hours: Double = 2
+}
+
+struct TempBasalPlan: Equatable {
+    var mode: TempBasalMode
+    var percent: Double
+    var rate: Double
+    var durationMinutes: Int
+    var basalRate: Double
+
+    var totalUnits: Double {
+        rate * Double(durationMinutes) / 60
+    }
+
+    var deliveryText: String {
+        let hours = Double(durationMinutes) / 60
+        return String(format: "%.2f U/h · %.1f 小时 · 共 %.2f U", rate, hours, totalUnits)
+    }
+}
+
+enum TempBasalCalculator {
+    static func plan(draft: TempBasalDraft, profile: BolusProfile) -> TempBasalPlan {
+        let percent = min(max(draft.percent, 0), 200)
+        let basal = profile.safeBasalRate
+        let rate: Double
+        switch draft.mode {
+        case .percent:
+            rate = basal * percent / 100
+        case .absolute:
+            rate = min(max(draft.absoluteRate, 0), 5)
+        }
+
+        let hours = min(max(draft.hours, 0.5), 24)
+        let minutes = Int((hours * 60).rounded())
+
+        return TempBasalPlan(
+            mode: draft.mode,
+            percent: draft.mode == .percent ? percent : 0,
+            rate: (rate * 1000).rounded() / 1000,
+            durationMinutes: minutes,
+            basalRate: basal
+        )
     }
 }
 
@@ -179,13 +340,20 @@ struct BolusRecord: Identifiable, Codable, Equatable {
     var carbs: Double?
     var glucose: Double?
     var source: BolusSource
+    var wave: BolusWave? = nil
     var status: Status
     var note: String?
 
     var splitText: String {
-        guard extended > 0.0001 else { return "全部立即" }
-        let hours = Double(durationMinutes) / 60
-        return String(format: "立即 %.2f U · 扩展 %.2f U / %.1f h", immediate, extended, hours)
+        if extended > 0.0001 {
+            let hours = Double(durationMinutes) / 60
+            if immediate <= 0.0001 {
+                return String(format: "方波 %.2f U / %.1f h", extended, hours)
+            }
+            return String(format: "双波：立即 %.2f U + 扩展 %.2f U / %.1f h",
+                          immediate, extended, hours)
+        }
+        return "全部立即"
     }
 
     var detailText: String {
@@ -198,5 +366,24 @@ struct BolusRecord: Identifiable, Codable, Equatable {
         }
         parts.append(source == .calculator ? "计算器" : "手动")
         return parts.joined(separator: " · ")
+    }
+}
+
+struct TempBasalRecord: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var date = Date()
+    var mode: TempBasalMode
+    var percent: Double
+    var rate: Double
+    var durationMinutes: Int
+    var status: BolusRecord.Status
+    var note: String?
+
+    var detailText: String {
+        let hours = Double(durationMinutes) / 60
+        if mode == .percent {
+            return String(format: "%.0f%% · %.2f U/h · %.1f h", percent, rate, hours)
+        }
+        return String(format: "%.2f U/h · %.1f h", rate, hours)
     }
 }

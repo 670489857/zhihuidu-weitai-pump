@@ -123,7 +123,10 @@ struct BolusView: View {
     private var splitSummary: String {
         guard plan.isExtended else { return "全部立即输注" }
         let hours = Double(plan.durationMinutes) / 60
-        return String(format: "立即 %.2f U（%.0f%%）· 扩展 %.2f U / %.1f h",
+        if plan.wave == .square {
+            return String(format: "方波 %.2f U / %.1f h", plan.extended, hours)
+        }
+        return String(format: "双波：立即 %.2f U（%.0f%%）+ 扩展 %.2f U / %.1f h",
                       plan.immediate, plan.immediatePercent, plan.extended, hours)
     }
 
@@ -232,38 +235,39 @@ struct BolusView: View {
         .disabled(!enabled)
     }
 
-    // MARK: - 扩展
+    // MARK: - 波形
 
     private var extendedCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                Toggle(isOn: $draft.extendedEnabled.animation()) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("扩展大剂量（双波）")
-                            .font(.subheadline.weight(.medium))
-                        Text("把总量拆成立即 + 持续输注两段")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                CardTitle(title: "大剂量波形", caption: draft.wave.caption)
+
+                Picker("波形", selection: $draft.wave) {
+                    ForEach(BolusWave.allCases) { wave in
+                        Text(wave.title).tag(wave)
                     }
                 }
+                .pickerStyle(.segmented)
 
-                if draft.extendedEnabled {
+                if draft.wave != .normal {
                     VStack(spacing: 10) {
-                        HStack {
-                            Text("立即 \(Int(draft.immediatePercent))%")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("扩展 \(Int(100 - draft.immediatePercent))%")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        if draft.wave == .dual {
+                            HStack {
+                                Text("立即 \(Int(draft.immediatePercent))%")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("扩展 \(Int(100 - draft.immediatePercent))%")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Slider(value: $draft.immediatePercent, in: 0...100, step: 5)
+                                .tint(AppTheme.accent)
                         }
 
-                        Slider(value: $draft.immediatePercent, in: 0...100, step: 5)
-                            .tint(AppTheme.accent)
-
                         HStack {
-                            Text("持续时长")
+                            Text(draft.wave == .square ? "方波时长" : "扩展时长")
                                 .font(.subheadline)
                             Spacer()
                             Stepper(String(format: "%.1f 小时", draft.extendedHours),
@@ -276,7 +280,9 @@ struct BolusView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text(String(format: "扩展 %.2f U", plan.extended))
+                            Text(String(format: "%@ %.2f U",
+                                        draft.wave == .square ? "方波" : "扩展",
+                                        plan.extended))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -295,6 +301,7 @@ struct BolusView: View {
                 CardTitle(title: "本次摘要")
 
                 InfoRow(label: "总量", value: String(format: "%.2f U", plan.total), valueColor: AppTheme.accent)
+                InfoRow(label: "波形", value: plan.waveTitle)
                 InfoRow(label: "立即", value: String(format: "%.2f U", plan.immediate))
 
                 if plan.isExtended {

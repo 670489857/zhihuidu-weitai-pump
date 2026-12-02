@@ -43,6 +43,9 @@ enum EquilDeliveryCommand {
     /// 其中 3 为大剂量，需与厂商 `parameter.Delivery` 常量表核对。
     static let bolusParameter: UInt8 = 3
 
+    /// Delivery 参数：4=临时基础率。
+    static let tempBasalParameter: UInt8 = 4
+
     /// 大剂量命令：op=1(SET)，param=3。
     /// data（12 字节，int32 小端）：
     ///   0..3   立即输注量，单位 0.001 U
@@ -69,6 +72,40 @@ enum EquilDeliveryCommand {
         EquilCommand(operation: 2, parameter: bolusParameter, data: [0, 0, 0, 0])
     }
 
+    /// 临时基础率：op=1(SET)，param=4。
+    /// data（12 字节，int32 小端）：
+    ///   0..3   模式：0=百分比，1=绝对值
+    ///   4..7   数值：百分比 ×10（0.1%）；绝对值 ×1000（0.001 U/h）
+    ///   8..11  持续时长，单位分钟
+    static func tempBasal(_ plan: TempBasalPlan) -> EquilCommand {
+        let modeValue: Int32 = plan.mode == .percent ? 0 : 1
+        let rawValue: Int32
+        switch plan.mode {
+        case .percent:
+            rawValue = Int32((plan.percent * 10).rounded())
+        case .absolute:
+            rawValue = milliUnits(plan.rate)
+        }
+
+        let data = int32LE(modeValue)
+            + int32LE(rawValue)
+            + int32LE(Int32(max(0, plan.durationMinutes)))
+
+        return EquilCommand(operation: 1, parameter: tempBasalParameter, data: data)
+    }
+
+    /// 取消临时基础率：op=1，param=4，data 全 0。
+    static func cancelTempBasal() -> EquilCommand {
+        EquilCommand(operation: 1,
+                     parameter: tempBasalParameter,
+                     data: int32LE(0) + int32LE(0) + int32LE(0))
+    }
+
+    /// 临时基础率状态查询：op=2，param=4。
+    static func queryTempBasal() -> EquilCommand {
+        EquilCommand(operation: 2, parameter: tempBasalParameter, data: [0, 0, 0, 0])
+    }
+
     static func milliUnits(_ units: Double) -> Int32 {
         let value = (units * 1000).rounded()
         if value > Double(Int32.max) { return Int32.max }
@@ -84,5 +121,5 @@ enum EquilDeliveryCommand {
                 UInt8((raw >> 24) & 0xFF)]
     }
 
-    static let caveat = "大剂量命令按 EntityMessage 约定编码（op=1 / param=3 / 12 字节 int32 小端）。首次真机联调请先在设置里保持「干跑」，用通信日志核对帧后再打开真实下发。"
+    static let caveat = "大剂量：op=1 / param=3 / 12 字节 int32 小端。临时基础率：op=1 / param=4 / 12 字节 int32 小端（模式、数值、分钟）。首次真机联调请先在设置里保持「干跑」，用通信日志核对帧后再打开真实下发。"
 }

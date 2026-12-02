@@ -135,8 +135,8 @@ struct OverviewView: View {
             Row(label: "最后连接", value: lastConnectedText, color: .primary),
             Row(label: "电池", value: "—", color: .primary),
             Row(label: "胰岛素储药器", value: "—", color: .primary),
-            Row(label: "基础速率", value: "—", color: .primary),
-            Row(label: "临时基础速率", value: "—", color: .primary),
+            Row(label: "基础速率", value: String(format: "%.2f U/h", bolus.profile.safeBasalRate), color: .primary),
+            Row(label: "临时基础速率", value: lastTempBasalText, color: .primary),
             Row(label: "总输送量", value: "—", color: .primary),
             Row(label: "最后一次注射", value: lastBolusText, color: .primary),
             Row(label: "今日大剂量", value: String(format: "%.2f U", bolus.todayTotal), color: .primary),
@@ -189,6 +189,13 @@ struct OverviewView: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM/dd HH:mm"
         return String(format: "%.2f U · %@", record.total, formatter.string(from: record.date))
+    }
+
+    private var lastTempBasalText: String {
+        guard let record = bolus.lastTempRecord else { return "—" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd HH:mm"
+        return String(format: "%.2f U/h · %@", record.rate, formatter.string(from: record.date))
     }
 
     // MARK: - 动作方格

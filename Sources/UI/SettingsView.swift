@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var ble: EquilBLEManager
@@ -199,6 +200,8 @@ struct SettingsView: View {
                 Divider().opacity(0.5)
                 ProfileNumberRow(title: "最大大剂量", unit: "U", value: $bolus.profile.maxBolus)
                 Divider().opacity(0.5)
+                ProfileNumberRow(title: "基础率基准", unit: "U/h", value: $bolus.profile.basalRate)
+                Divider().opacity(0.5)
                 ProfileNumberRow(title: "作用时间 DIA", unit: "h", value: $bolus.profile.dia)
 
                 Divider()
@@ -230,7 +233,7 @@ struct SettingsView: View {
     private var deliveryCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 12) {
-                CardTitle(title: "大剂量下发", caption: "默认干跑，只生成命令与日志，不写泵。")
+                CardTitle(title: "大剂量下发", caption: "大剂量与临时基础率共用；默认干跑，只生成命令与日志，不写泵。")
 
                 Toggle(isOn: $bolus.liveDeliveryEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -254,24 +257,44 @@ struct SettingsView: View {
     private var recordsCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 10) {
-                CardTitle(title: "大剂量记录", caption: "只保存在本机，不上传。")
+                CardTitle(title: "输注记录", caption: "只保存在本机，不上传。")
 
-                InfoRow(label: "记录条数", value: "\(bolus.records.count)")
-                InfoRow(label: "今日总量", value: String(format: "%.2f U", bolus.todayTotal))
+                InfoRow(label: "大剂量记录", value: "\(bolus.records.count) 条")
+                InfoRow(label: "今日大剂量", value: String(format: "%.2f U", bolus.todayTotal))
+                InfoRow(label: "临时基础率记录", value: "\(bolus.tempRecords.count) 条")
 
-                if !bolus.records.isEmpty {
-                    Button {
-                        bolus.clearRecords()
-                    } label: {
-                        Text("清空全部大剂量记录")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 38)
-                            .background(Color.red.opacity(0.10))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                if !bolus.records.isEmpty || !bolus.tempRecords.isEmpty {
+                    HStack(spacing: 10) {
+                        if !bolus.records.isEmpty {
+                            Button {
+                                bolus.clearRecords()
+                            } label: {
+                                Text("清空大剂量")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 38)
+                                    .background(Color.red.opacity(0.10))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if !bolus.tempRecords.isEmpty {
+                            Button {
+                                bolus.clearTempRecords()
+                            } label: {
+                                Text("清空临时基础率")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 38)
+                                    .background(Color.red.opacity(0.10))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -350,6 +373,7 @@ private struct ProfileNumberRow: View {
 
 struct LogView: View {
     @EnvironmentObject private var ble: EquilBLEManager
+    @State private var copiedHint = false
 
     var body: some View {
         List {
@@ -359,6 +383,15 @@ struct LogView: View {
             ForEach(ble.log, id: \.self) { line in
                 Text(line)
                     .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = line
+                            showCopied()
+                        } label: {
+                            Label("复制此行", systemImage: "doc.on.doc")
+                        }
+                    }
             }
         }
         .listStyle(.insetGrouped)
@@ -366,8 +399,39 @@ struct LogView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("清空") { ble.clearLog() }
+                Button {
+                    UIPasteboard.general.string = ble.log.joined(separator: "\n")
+                    showCopied()
+                } label: {
+                    Text(copiedHint ? "已复制" : "复制全部")
+                }
+                .disabled(ble.log.isEmpty)
             }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("清空") { ble.clearLog() }
+                    .foregroundStyle(.red)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if copiedHint {
+                Text("已复制到剪贴板")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.75))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 24)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: copiedHint)
+    }
+
+    private func showCopied() {
+        copiedHint = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            copiedHint = false
         }
     }
 }
@@ -394,7 +458,8 @@ struct AboutView: View {
                         CardTitle(title: "当前实现")
                         aboutBullet("BLE 扫描、连接、GATT 发现与通知订阅")
                         aboutBullet("6 位配对密码录入、校验、Keychain 保存与 BLE 写入/回读确认")
-                        aboutBullet("大剂量：计算器、手动输入、扩展大剂量、确认与本地记录")
+                        aboutBullet("大剂量：计算器、手动输入、双波、方波、确认与本地记录")
+                        aboutBullet("临时基础率：百分比 / 绝对值、时长、取消与本地记录")
                         aboutBullet(EquilProtocolStatus.transport)
                         aboutBullet(EquilProtocolStatus.frame)
                         aboutBullet(EquilProtocolStatus.commands)
@@ -404,7 +469,7 @@ struct AboutView: View {
                 AapsCard {
                     VStack(alignment: .leading, spacing: 8) {
                         CardTitle(title: "安全边界")
-                        Text("大剂量下发默认处于「干跑」：只生成命令并写入通信日志，不向泵写入。需要在设置里手动打开「允许真实下发」才会发送。")
+                        Text("大剂量与临时基础率下发默认处于「干跑」：只生成命令并写入通信日志，不向泵写入。需要在设置里手动打开「允许真实下发」才会发送。")
                         Text("大剂量命令的 op/param/字段布局仍需首次真机联调核对；本应用仅用于科研与工程验证，不构成医疗器械，不用于临床诊疗或患者自我管理。")
                         Text("接入真实泵前请先在台架环境验证帧层、校验和与命令语义，并保留泵端物理急停手段。")
                     }
