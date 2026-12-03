@@ -346,7 +346,7 @@ struct EquilDeviceInfo: Equatable {
 }
 
 enum EquilProtocolStatus {
-    static let summary = "v0.3.15：真实下发余量未知硬拦截；主动查询最新 EntityHistory（电池/储药器/事件）；其余同 v0.3.14。"
+    static let summary = "v0.3.16：泵报警本地声音/震动；最近 N 条 EntityHistory 主动同步；安全校核下沉到 BLE 入口；其余同 v0.3.15。"
     static let transport = "传输：CoreBluetooth，服务 F000/FFE0，特征 F001/FFE1"
     static let frame = "帧层：LibFrame 0x2D 帧头 / 0x2F 转义（仍待与 native LibFrame_Pack 台架核对）"
     static let commands = "命令层：EntityMessage；已接入 queryDevice、setModel、Setting、bolus、temporary、stop/历史状态"

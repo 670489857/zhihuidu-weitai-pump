@@ -74,7 +74,7 @@ struct OverviewView: View {
     // MARK: - 状态横幅
 
     private var bannerText: (text: String, tone: StatusTone)? {
-        if let alarm = ble.pumpMonitor?.event, alarm.isAlarm {
+        if let alarm = ble.pumpMonitor?.event, alarm.isRecentAlarm {
             return ("泵报警：\(alarm.typeTitle) · \(alarm.levelTitle)；请立即查看泵端。", .critical)
         }
         if ble.pairingState == .failed {

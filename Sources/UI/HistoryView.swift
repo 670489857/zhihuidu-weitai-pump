@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HistoryView: View {
     @EnvironmentObject private var store: BolusStore
+    @EnvironmentObject private var ble: EquilBLEManager
 
     @State private var scope: Scope = .bolus
     @State private var filter: Filter = .all
@@ -135,6 +136,16 @@ struct HistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
+                if scope == .pumpEvents {
+                    Button {
+                        ble.queryPumpHistory(count: 5)
+                    } label: {
+                        Label("同步", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(ble.linkState != .connected || ble.pairingState != .paired || ble.isQueryingPumpStatus)
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 if let exportURL = store.makeHistoryExportFile() {
                     ShareLink(item: exportURL) {
                         Label("导出", systemImage: "square.and.arrow.up")
@@ -189,6 +200,7 @@ struct HistoryView: View {
                 InfoRow(label: "事件总数", value: "\(store.pumpEvents.count)")
                 InfoRow(label: "报警数", value: "\(store.pumpEvents.filter { $0.isAlarm }.count)")
                 InfoRow(label: "最近事件", value: store.pumpEvents.first?.detailText ?? "—")
+                InfoRow(label: "泵查询状态", value: ble.pumpMonitorStatus)
             }
         }
         .padding(.vertical, 2)

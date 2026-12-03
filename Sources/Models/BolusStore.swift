@@ -340,7 +340,8 @@ final class BolusStore: ObservableObject {
 
     // MARK: - 泵事件
 
-    func recordPumpEvent(_ event: PumpEvent) {
+    @discardableResult
+    func recordPumpEvent(_ event: PumpEvent) -> Bool {
         // 事件序号是泵端唯一序号；用序号+类型+端口+值去重，
         // 避免每次主动查询同一条旧事件都追加一条重复记录。
         let duplicate = pumpEvents.contains {
@@ -349,11 +350,12 @@ final class BolusStore: ObservableObject {
                 && $0.eventPort == event.eventPort
                 && $0.value == event.value
         }
-        guard !duplicate else { return }
+        guard !duplicate else { return false }
         pumpEvents.insert(event, at: 0)
         if pumpEvents.count > 200 {
             pumpEvents.removeLast(pumpEvents.count - 200)
         }
+        return true
     }
 
     func clearPumpEvents() {

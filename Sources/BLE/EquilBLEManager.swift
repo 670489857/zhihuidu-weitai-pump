@@ -161,6 +161,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var pairingStartWorkItem: DispatchWorkItem?
     private var refreshTimeoutWorkItem: DispatchWorkItem?
     private var pumpStatusTimeoutWorkItem: DispatchWorkItem?
+    private var pumpHistoryQueue: [Int16] = []
+    private var pumpHistoryRequestedCount = 1
+    private var pumpHistoryReceivedCount = 0
+    private var pendingPumpMonitorIndex: Int16?
     private var settingsReadTimeoutWorkItem: DispatchWorkItem?
     private var settingsWriteTimeoutWorkItem: DispatchWorkItem?
     private var settingsWriteQueue: [(parameter: UInt8, data: [UInt8], label: String)] = []
@@ -345,27 +349,49 @@ final class EquilBLEManager: NSObject, ObservableObject {
     /// 主动查询科研版 `PresenterMonitor` 的最新一条 EntityHistory（事件序号 0）。
     /// 这是电池、储药器余量和最近泵事件的主动来源，不依赖泵主动推送。
     func queryPumpStatus() {
+        guard !isQueryingPumpStatus else { return }
+        pumpHistoryRequestedCount = 1
+        pumpHistoryReceivedCount = 0
+        startPumpMonitorQuery(status: "读取泵状态…")
+    }
+
+    /// 主动读取最近 `count` 条泵事件：先查 0 拿到最新序号，再按 1...2000 的顺序
+    /// 往前查有限条；不盲查不存在的旧序号，也不把整本历史一次拉完。
+    func queryPumpHistory(count: Int = 5) {
+        guard !isQueryingPumpStatus else { return }
+        let safeCount = max(1, min(count, 10))
+        pumpHistoryRequestedCount = safeCount
+        pumpHistoryReceivedCount = 0
+        pumpHistoryQueue.removeAll()
+        startPumpMonitorQuery(status: "读取最近 \(safeCount) 条泵事件…")
+    }
+
+    private func startPumpMonitorQuery(status: String) {
         guard linkState == .connected, notifyReady, pairingState == .paired else {
             pumpMonitorStatus = "链路或配对未就绪，无法读取泵状态"
             appendLog("MONITOR 查询取消：链路或配对未就绪")
             return
         }
         guard !isQueryingPumpStatus else { return }
-
         isQueryingPumpStatus = true
-        pumpMonitorStatus = "读取泵状态…"
+        sendPumpMonitorQuery(index: 0, status: status)
+    }
+
+    /// 发送一条 EntityHistory 查询；调用前必须已把 isQueryingPumpStatus 置 true。
+    private func sendPumpMonitorQuery(index: Int16, status: String) {
+        pendingPumpMonitorIndex = index
+        pumpMonitorStatus = status
         pumpStatusTimeoutWorkItem?.cancel()
 
         let timeout = DispatchWorkItem { [weak self] in
             guard let self = self, self.isQueryingPumpStatus else { return }
-            self.isQueryingPumpStatus = false
-            self.pumpMonitorStatus = "读取泵状态超时；可重试"
-            self.appendLog("MONITOR 查询超时：未收到 EntityHistory")
+            self.finishPumpMonitorQuery(status: "读取泵状态超时；可重试")
+            self.appendLog("MONITOR 查询超时：未收到 EntityHistory index=\(index)")
         }
         pumpStatusTimeoutWorkItem = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
 
-        let data = EquilPumpMonitorRequest.historyData(eventIndex: 0)
+        let data = EquilPumpMonitorRequest.historyData(eventIndex: index)
         guard sendCommand(operation: 2,
                           parameter: EquilPumpMonitorRequest.parameter,
                           data: data,
@@ -374,12 +400,28 @@ final class EquilBLEManager: NSObject, ObservableObject {
                           mode: 0,
                           sourceAddress: EquilPumpMonitorRequest.sourceAddress,
                           targetAddress: EquilPumpMonitorRequest.targetAddress) else {
-            pumpStatusTimeoutWorkItem?.cancel()
-            isQueryingPumpStatus = false
-            pumpMonitorStatus = "读取失败：数据通道未就绪"
+            finishPumpMonitorQuery(status: "读取失败：数据通道未就绪")
             return
         }
-        appendLog("MONITOR 查询 op=2 param=1 index=0 addr=9->0")
+        appendLog("MONITOR 查询 op=2 param=1 index=\(index) addr=9->0")
+    }
+
+    private func finishPumpMonitorQuery(status: String) {
+        pumpStatusTimeoutWorkItem?.cancel()
+        isQueryingPumpStatus = false
+        pendingPumpMonitorIndex = nil
+        pumpHistoryQueue.removeAll()
+        pumpMonitorStatus = status
+    }
+
+    /// 以最新事件序号为基准，往前取有限条。序号按 1...2000 循环；
+    /// 最新序号很小时只取实际存在的 1...latest-1，不盲目回绕到 2000。
+    private func previousPumpEventIndices(before index: Int16, count: Int) -> [Int16] {
+        guard count > 0, index > 1 else { return [] }
+        let latest = Int(index)
+        let lower = max(1, latest - count)
+        guard lower < latest else { return [] }
+        return (lower..<latest).map { Int16($0) }
     }
 
     private func scheduleRefreshTimeout() {
@@ -616,6 +658,16 @@ final class EquilBLEManager: NSObject, ObservableObject {
             completion(.failure("尚未读取泵端储药器余量；真实下发已拦截，请先刷新泵状态"))
             return
         }
+        if !dryRun, let monitor = pumpMonitor {
+            let remaining = monitor.reservoirUnits - EquilDeliveryCommand.actualBolusUnits(plan)
+            if remaining < BolusStore.shared.profile.safeReserveLowerLimit + 0.001 {
+                completion(.failure(String(format: "泵余量 %.0f U，扣除本次后只剩 %.0f U，低于保留下限 %.0f U。",
+                                           monitor.reservoirUnits,
+                                           max(0, remaining),
+                                           BolusStore.shared.profile.safeReserveLowerLimit)))
+                return
+            }
+        }
         guard bolusCompletion == nil else {
             completion(.failure("上一条大剂量尚未结束"))
             return
@@ -760,6 +812,16 @@ final class EquilBLEManager: NSObject, ObservableObject {
         guard dryRun || pumpMonitor != nil else {
             completion(.failure("尚未读取泵端储药器余量；真实下发已拦截，请先刷新泵状态"))
             return
+        }
+        if !dryRun, let monitor = pumpMonitor {
+            let remaining = monitor.reservoirUnits - EquilDeliveryCommand.actualTempBasalUnits(plan)
+            if remaining < BolusStore.shared.profile.safeReserveLowerLimit + 0.001 {
+                completion(.failure(String(format: "泵余量 %.0f U，扣除本次后只剩 %.0f U，低于保留下限 %.0f U。",
+                                           monitor.reservoirUnits,
+                                           max(0, remaining),
+                                           BolusStore.shared.profile.safeReserveLowerLimit)))
+                return
+            }
         }
 
         let command = EquilDeliveryCommand.tempBasal(plan)
@@ -1210,15 +1272,42 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
         if parameter == EquilPumpMonitorRequest.parameter, rxSourcePort == 5,
            let monitor = EquilPumpHistoryParser.parse(data) {
-            pumpMonitor = monitor
-            if isQueryingPumpStatus {
+            let wasQuerying = isQueryingPumpStatus
+            let queriedIndex = pendingPumpMonitorIndex
+            let isLatest = queriedIndex == 0
+
+            // 查询返回的旧事件只记事件，不用它覆盖当前电池/余量；最新一条才更新状态卡。
+            if !wasQuerying || isLatest {
+                pumpMonitor = monitor
+            }
+            let addedEvent = BolusStore.shared.recordPumpEvent(monitor.event)
+            if addedEvent, monitor.event.isRecentAlarm, !wasQuerying || isLatest {
+                PumpAlarmNotifier.play(style: BolusStore.shared.alarmStyle)
+            }
+
+            if wasQuerying {
                 pumpStatusTimeoutWorkItem?.cancel()
-                isQueryingPumpStatus = false
-                pumpMonitorStatus = "泵状态已更新（主动查询）"
+                pumpHistoryReceivedCount += 1
+                if pumpHistoryRequestedCount > 1 {
+                    if isLatest {
+                        pumpHistoryQueue = previousPumpEventIndices(before: monitor.eventIndex,
+                                                                     count: pumpHistoryRequestedCount - 1)
+                    }
+                    if let next = pumpHistoryQueue.first {
+                        pumpHistoryQueue.removeFirst()
+                        sendPumpMonitorQuery(index: next, status: "读取泵历史 \(next)…")
+                        appendLog("PUMP 历史 电池=\(monitor.batteryText) 余量=\(monitor.reservoirText) "
+                                  + "事件=\(monitor.event.typeTitle) 序号=\(monitor.eventIndex)")
+                        return
+                    }
+                    finishPumpMonitorQuery(status: "已读取 \(pumpHistoryReceivedCount) 条泵事件")
+                } else {
+                    finishPumpMonitorQuery(status: "泵状态已更新（主动查询）")
+                }
             } else {
                 pumpMonitorStatus = "泵状态已更新（泵主动上报）"
             }
-            BolusStore.shared.recordPumpEvent(monitor.event)
+
             appendLog("PUMP 状态 电池=\(monitor.batteryText) 余量=\(monitor.reservoirText) "
                       + "事件=\(monitor.event.typeTitle) 等级=\(monitor.event.levelTitle) "
                       + "源地址=\(rxSourceAddress)")
@@ -1278,6 +1367,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         pumpMonitor = nil
         pumpMonitorStatus = "连接已断开"
         isQueryingPumpStatus = false
+        pumpHistoryQueue.removeAll()
+        pumpHistoryRequestedCount = 1
+        pumpHistoryReceivedCount = 0
+        pendingPumpMonitorIndex = nil
         pumpSettingsStatus = "连接已断开"
         isWritingPumpSettings = false
         isReadingPumpSettings = false

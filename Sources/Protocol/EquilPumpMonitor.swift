@@ -98,6 +98,9 @@ struct PumpEvent: Identifiable, Codable, Equatable {
 
     var isAlarm: Bool { level >= 2 }
 
+    /// 只把最近 10 分钟内的报警当作“当前报警”，避免刷新到一条旧报警时一直弹横幅。
+    var isRecentAlarm: Bool { isAlarm && abs(date.timeIntervalSinceNow) <= 600 }
+
     var detailText: String {
         "\(typeTitle) · \(levelTitle) · 值 \(value)"
     }
