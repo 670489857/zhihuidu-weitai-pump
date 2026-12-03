@@ -1,5 +1,22 @@
 import Foundation
 
+/// 科研版 `PresenterMonitor.queryHistory` 的请求参数：
+/// `EntityMessage(9, 0, 5, 5, 2, 1, EntityNumber(1, eventIndex))`。
+enum EquilPumpMonitorRequest {
+    static let sourceAddress: UInt8 = 9
+    static let targetAddress: UInt8 = 0
+    static let sourcePort: UInt8 = 5
+    static let targetPort: UInt8 = 5
+    static let parameter: UInt8 = 1
+
+    /// 2 字节小端事件序号；0 表示“最新一条”。
+    static func historyData(eventIndex: Int16) -> [UInt8] {
+        let value = UInt16(bitPattern: eventIndex)
+        return [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)]
+    }
+}
+
+
 /// 泵端状态/历史事件（科研版 SDK `EntityHistory`，18 字节）。
 /// 字段顺序与 `EntityHistory.fromByteArray` 一致：
 /// 6 字节设备时间 + 1 字节电池 + 1 字节储药器余量 +

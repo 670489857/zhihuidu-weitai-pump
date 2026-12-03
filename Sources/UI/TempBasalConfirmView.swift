@@ -53,7 +53,8 @@ struct TempBasalConfirmView: View {
             && (isDryRun || ble.pumpSettings != nil)
             && store.safetyViolation(for: actualTotal,
                                      reservoirUnits: pumpReservoir,
-                                     kind: .tempBasal) == nil
+                                     kind: .tempBasal,
+                                     requireReservoir: !isDryRun) == nil
     }
 
     var body: some View {
@@ -143,12 +144,9 @@ struct TempBasalConfirmView: View {
                     tone: isDryRun ? .warning : .critical)
             if let violation = store.safetyViolation(for: actualTotal,
                                                       reservoirUnits: pumpReservoir,
-                                                      kind: .tempBasal) {
+                                                      kind: .tempBasal,
+                                                      requireReservoir: !isDryRun) {
                 Callout(text: violation, tone: .critical)
-            }
-            if !isDryRun, pumpReservoir == nil {
-                Callout(text: "还没有收到泵端余量；本次「余量保留下限」无法校验，请先确认储药器余量。",
-                        tone: .warning)
             }
             Callout(text: EquilDeliveryCommand.caveat, tone: .normal)
         }

@@ -95,6 +95,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
     @Published private(set) var isWritingPumpSettings = false
     @Published private(set) var isReadingPumpSettings = false
     @Published private(set) var pumpMonitor: EquilPumpMonitor?
+    @Published private(set) var pumpMonitorStatus = "尚未读取泵状态"
+    @Published private(set) var isQueryingPumpStatus = false
 
     @Published private(set) var bolusDeliveryState: BolusDeliveryState = .idle
     @Published private(set) var lastBolusAt: Date?
@@ -141,6 +143,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var rxOffset: Int = -1
     private var rxLength: Int = 0
     private var rxSourcePort: UInt8 = 0
+    private var rxSourceAddress: UInt8 = 0
     private var rxTargetPort: UInt8 = 0
     private var rxChecksum: UInt16 = 0
     private var rxChecksumBytes: [UInt8] = [0, 0]
@@ -157,6 +160,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var timeoutWorkItem: DispatchWorkItem?
     private var pairingStartWorkItem: DispatchWorkItem?
     private var refreshTimeoutWorkItem: DispatchWorkItem?
+    private var pumpStatusTimeoutWorkItem: DispatchWorkItem?
     private var settingsReadTimeoutWorkItem: DispatchWorkItem?
     private var settingsWriteTimeoutWorkItem: DispatchWorkItem?
     private var settingsWriteQueue: [(parameter: UInt8, data: [UInt8], label: String)] = []
@@ -336,6 +340,46 @@ final class EquilBLEManager: NSObject, ObservableObject {
         pumpSettingsStatus = "读取设备信息…"
         queryDevice(purpose: .refresh)
         scheduleRefreshTimeout()
+    }
+
+    /// 主动查询科研版 `PresenterMonitor` 的最新一条 EntityHistory（事件序号 0）。
+    /// 这是电池、储药器余量和最近泵事件的主动来源，不依赖泵主动推送。
+    func queryPumpStatus() {
+        guard linkState == .connected, notifyReady, pairingState == .paired else {
+            pumpMonitorStatus = "链路或配对未就绪，无法读取泵状态"
+            appendLog("MONITOR 查询取消：链路或配对未就绪")
+            return
+        }
+        guard !isQueryingPumpStatus else { return }
+
+        isQueryingPumpStatus = true
+        pumpMonitorStatus = "读取泵状态…"
+        pumpStatusTimeoutWorkItem?.cancel()
+
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isQueryingPumpStatus else { return }
+            self.isQueryingPumpStatus = false
+            self.pumpMonitorStatus = "读取泵状态超时；可重试"
+            self.appendLog("MONITOR 查询超时：未收到 EntityHistory")
+        }
+        pumpStatusTimeoutWorkItem = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
+
+        let data = EquilPumpMonitorRequest.historyData(eventIndex: 0)
+        guard sendCommand(operation: 2,
+                          parameter: EquilPumpMonitorRequest.parameter,
+                          data: data,
+                          sourcePort: EquilPumpMonitorRequest.sourcePort,
+                          targetPort: EquilPumpMonitorRequest.targetPort,
+                          mode: 0,
+                          sourceAddress: EquilPumpMonitorRequest.sourceAddress,
+                          targetAddress: EquilPumpMonitorRequest.targetAddress) else {
+            pumpStatusTimeoutWorkItem?.cancel()
+            isQueryingPumpStatus = false
+            pumpMonitorStatus = "读取失败：数据通道未就绪"
+            return
+        }
+        appendLog("MONITOR 查询 op=2 param=1 index=0 addr=9->0")
     }
 
     private func scheduleRefreshTimeout() {
@@ -568,6 +612,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
             completion(.failure("已有方波/双波扩展段仍在输注，不能叠加新的大剂量"))
             return
         }
+        guard dryRun || pumpMonitor != nil else {
+            completion(.failure("尚未读取泵端储药器余量；真实下发已拦截，请先刷新泵状态"))
+            return
+        }
         guard bolusCompletion == nil else {
             completion(.failure("上一条大剂量尚未结束"))
             return
@@ -707,6 +755,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         }
         guard tempBasalCompletion == nil else {
             completion(.failure("上一条临时基础率尚未结束"))
+            return
+        }
+        guard dryRun || pumpMonitor != nil else {
+            completion(.failure("尚未读取泵端储药器余量；真实下发已拦截，请先刷新泵状态"))
             return
         }
 
@@ -908,6 +960,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
                 pairingState = .paired
                 pairingDetail = "设备信息已刷新（未写密码）"
                 appendLog("设备信息刷新完成：密码一致，未写入")
+                queryPumpStatus()
             } else if info.model == 0 {
                 failPairing("泵端未设置密码；刷新不会写入，请重新配对")
             } else {
@@ -957,6 +1010,9 @@ final class EquilBLEManager: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             self?.readAllPumpParameters()
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            self?.queryPumpStatus()
+        }
     }
 
     private func failPairing(_ message: String) {
@@ -993,7 +1049,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     @discardableResult
     private func sendCommand(operation: UInt8, parameter: UInt8, data: [UInt8],
-                             sourcePort: UInt8, targetPort: UInt8, mode: UInt8) -> Bool {
+                             sourcePort: UInt8, targetPort: UInt8, mode: UInt8,
+                             sourceAddress: UInt8 = 0, targetAddress: UInt8 = 0) -> Bool {
         guard linkState == .connected, notifyReady,
               let peripheral = activePeripheral,
               let characteristic = writeCharacteristic,
@@ -1008,7 +1065,9 @@ final class EquilBLEManager: NSObject, ObservableObject {
                                                targetPort: targetPort,
                                                acknowledgement: lastAckBytes,
                                                mode: mode,
-                                               identity: commandIdentity)
+                                               identity: commandIdentity,
+                                               sourceAddress: sourceAddress,
+                                               targetAddress: targetAddress)
         commandIdentity = (commandIdentity + 1) & 0x3F
 
         var wroteAny = false
@@ -1060,6 +1119,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
             rxLength = Int(packet.length)
             rxSourcePort = packet.sourcePort ?? 0
             rxTargetPort = packet.targetPort ?? 0
+            rxSourceAddress = packet.sourceAddress
             rxChecksum = packet.checksum ?? 0
             rxChecksumBytes = packet.checksumBytes ?? [0, 0]
         } else {
@@ -1148,12 +1208,20 @@ final class EquilBLEManager: NSObject, ObservableObject {
             markSettingReadIfComplete()
         }
 
-        if parameter == 1, rxSourcePort == 5,
+        if parameter == EquilPumpMonitorRequest.parameter, rxSourcePort == 5,
            let monitor = EquilPumpHistoryParser.parse(data) {
             pumpMonitor = monitor
+            if isQueryingPumpStatus {
+                pumpStatusTimeoutWorkItem?.cancel()
+                isQueryingPumpStatus = false
+                pumpMonitorStatus = "泵状态已更新（主动查询）"
+            } else {
+                pumpMonitorStatus = "泵状态已更新（泵主动上报）"
+            }
             BolusStore.shared.recordPumpEvent(monitor.event)
             appendLog("PUMP 状态 电池=\(monitor.batteryText) 余量=\(monitor.reservoirText) "
-                      + "事件=\(monitor.event.typeTitle) 等级=\(monitor.event.levelTitle)")
+                      + "事件=\(monitor.event.typeTitle) 等级=\(monitor.event.levelTitle) "
+                      + "源地址=\(rxSourceAddress)")
         }
 
         if rxSourcePort == 0, parameter == 0, let info = EquilDeviceInfo.parse(data) {
@@ -1180,6 +1248,9 @@ final class EquilBLEManager: NSObject, ObservableObject {
         rxLength = 0
         rxChecksum = 0
         rxChecksumBytes = [0, 0]
+        rxSourcePort = 0
+        rxTargetPort = 0
+        rxSourceAddress = 0
     }
 
     private func abandonPendingDeliveriesForReconnect() {
@@ -1205,6 +1276,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
         pumpAlarmRaw = nil
         pumpBolusRatioRaw = 1
         pumpMonitor = nil
+        pumpMonitorStatus = "连接已断开"
+        isQueryingPumpStatus = false
         pumpSettingsStatus = "连接已断开"
         isWritingPumpSettings = false
         isReadingPumpSettings = false
@@ -1224,6 +1297,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         refreshTimeoutWorkItem?.cancel()
         settingsReadTimeoutWorkItem?.cancel()
         settingsWriteTimeoutWorkItem?.cancel()
+        pumpStatusTimeoutWorkItem?.cancel()
         bolusTimeoutWorkItem?.cancel()
         if bolusCompletion != nil {
             failPendingBolus("连接已断开")

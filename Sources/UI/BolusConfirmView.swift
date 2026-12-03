@@ -72,7 +72,8 @@ struct BolusConfirmView: View {
             && (isDryRun || ble.pumpSettings != nil)
             && store.safetyViolation(for: actualTotal,
                                      reservoirUnits: pumpReservoir,
-                                     kind: .bolus) == nil
+                                     kind: .bolus,
+                                     requireReservoir: !isDryRun) == nil
     }
 
     var body: some View {
@@ -186,18 +187,14 @@ struct BolusConfirmView: View {
 
             if let violation = store.safetyViolation(for: actualTotal,
                                                       reservoirUnits: pumpReservoir,
-                                                      kind: .bolus) {
+                                                      kind: .bolus,
+                                                      requireReservoir: !isDryRun) {
                 Callout(text: violation, tone: .critical)
             }
 
             if actualTotal > plan.total + 0.0001 {
                 Callout(text: String(format: "泵端按 0.025 U 取整：计划 %.2f U，实际会下发 %.3f U。",
                                      plan.total, actualTotal),
-                        tone: .warning)
-            }
-
-            if !isDryRun, pumpReservoir == nil {
-                Callout(text: "还没有收到泵端余量；本次「余量保留下限」无法校验，请先确认储药器余量。",
                         tone: .warning)
             }
 

@@ -240,9 +240,11 @@ final class BolusStore: ObservableObject {
 
     /// 返回拦截原因；nil 表示可以下发。安全限制只统计独立台账，不受历史清理影响。
     /// - reservoirUnits: 泵端储药器余量（U）；nil 表示本次尚未收到泵状态。
+    /// - requireReservoir: 真实下发时传 true；余量未知直接拦截，避免“不知道还剩多少还继续打”。
     func safetyViolation(for units: Double,
                          reservoirUnits: Double? = nil,
-                         kind: SafetyLedgerEntry.Kind = .bolus) -> String? {
+                         kind: SafetyLedgerEntry.Kind = .bolus,
+                         requireReservoir: Bool = false) -> String? {
         let now = Date()
 
         if kind == .bolus, units > profile.effectiveSingleLimit + 0.001 {
@@ -268,6 +270,10 @@ final class BolusStore: ObservableObject {
                                   max(0, elapsed), profile.safeMinInterval)
                 }
             }
+        }
+
+        if requireReservoir, reservoirUnits == nil {
+            return "尚未读取泵端储药器余量；真实下发已拦截。请先点「刷新」读取泵状态，确认余量后再试。"
         }
 
         if let reservoirUnits = reservoirUnits {
@@ -335,10 +341,13 @@ final class BolusStore: ObservableObject {
     // MARK: - 泵事件
 
     func recordPumpEvent(_ event: PumpEvent) {
+        // 事件序号是泵端唯一序号；用序号+类型+端口+值去重，
+        // 避免每次主动查询同一条旧事件都追加一条重复记录。
         let duplicate = pumpEvents.contains {
             $0.eventIndex == event.eventIndex
                 && $0.eventType == event.eventType
-                && abs($0.date.timeIntervalSince(event.date)) < 60
+                && $0.eventPort == event.eventPort
+                && $0.value == event.value
         }
         guard !duplicate else { return }
         pumpEvents.insert(event, at: 0)

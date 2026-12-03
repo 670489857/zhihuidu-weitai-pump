@@ -120,7 +120,7 @@ struct HistoryView: View {
                 }
             } else {
                 if store.pumpEvents.isEmpty {
-                    emptyRow("暂无泵事件；收到泵端 EntityHistory 后会自动记录")
+                    emptyRow("暂无泵事件；可在设置页点「刷新」主动读取泵端最新 EntityHistory")
                 } else {
                     Section("泵事件") {
                         ForEach(store.pumpEvents) { event in

@@ -761,6 +761,15 @@ struct SettingsView: View {
                     Text("泵端状态")
                         .font(.system(size: 17, weight: .semibold))
                     Spacer()
+                    Button {
+                        ble.queryPumpStatus()
+                    } label: {
+                        Text(ble.isQueryingPumpStatus ? "查询中…" : "刷新")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.accent)
+                    .disabled(ble.linkState != .connected || ble.pairingState != .paired || ble.isQueryingPumpStatus)
                     if let monitor = ble.pumpMonitor {
                         Text("更新 \(Self.timeText(monitor.receivedAt))")
                             .font(.caption)
@@ -783,7 +792,7 @@ struct SettingsView: View {
                             .foregroundStyle(event.isAlarm ? Color.red : Color.secondary)
                     }
                 } else {
-                    Text("等待泵上报状态。科研版 SDK 通过 EntityHistory 推送电池、储药器余量和事件；收到后会自动填入。")
+                    Text(ble.pumpMonitorStatus)
                         .font(.system(size: 12))
                         .foregroundStyle(.orange)
                 }
@@ -815,7 +824,7 @@ struct SettingsView: View {
                           step: 1,
                           display: String(format: "%.0f U", bolus.profile.reserveLowerLimit))
 
-                Text("单次、每小时累计、最短间隔、余量保留下限都会在下发前拦截；余量保留下限在收到泵端余量后生效。安全台账独立保存，清空输注记录不会清空它。")
+                Text("单次、每小时累计、最短间隔、余量保留下限都会在下发前拦截；真实下发前必须已读到泵端储药器余量，读不到会直接拒绝。安全台账独立保存，清空输注记录不会清空它。")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
             }

@@ -183,7 +183,9 @@ enum EquilDevComm {
                             targetPort: UInt8,
                             acknowledgement: [UInt8],
                             mode: UInt8,
-                            identity: UInt8) -> [[UInt8]] {
+                            identity: UInt8,
+                            sourceAddress: UInt8 = 0,
+                            targetAddress: UInt8 = 0) -> [[UInt8]] {
         guard !payload.isEmpty else { return [] }
 
         let count = max(1, (payload.count + 6 + nextDataLength - 1) / nextDataLength)
@@ -209,7 +211,7 @@ enum EquilDevComm {
             let offset = UInt8(index * nextDataLength)
             let length = UInt8((index == 0 ? firstHeaderLength : nextHeaderLength) + dataLength)
 
-            var header: [UInt8] = [0, 0, length, offset, control, 0]
+            var header: [UInt8] = [sourceAddress, targetAddress, length, offset, control, 0]
             if index == 0 {
                 header.append(contentsOf: [sourcePort, targetPort,
                                            acknowledgement[0], acknowledgement[1],
@@ -344,7 +346,7 @@ struct EquilDeviceInfo: Equatable {
 }
 
 enum EquilProtocolStatus {
-    static let summary = "v0.3.14：ACK 失败判定、独立安全台账、泵状态/事件、刷新只读、密码“确认后再保存”、方波扩展段占用与参数逐条 ACK；默认干跑。"
+    static let summary = "v0.3.15：真实下发余量未知硬拦截；主动查询最新 EntityHistory（电池/储药器/事件）；其余同 v0.3.14。"
     static let transport = "传输：CoreBluetooth，服务 F000/FFE0，特征 F001/FFE1"
     static let frame = "帧层：LibFrame 0x2D 帧头 / 0x2F 转义（仍待与 native LibFrame_Pack 台架核对）"
     static let commands = "命令层：EntityMessage；已接入 queryDevice、setModel、Setting、bolus、temporary、stop/历史状态"
