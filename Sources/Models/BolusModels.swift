@@ -401,6 +401,8 @@ struct BolusRecord: Identifiable, Codable, Equatable {
     var id = UUID()
     var date = Date()
     var total: Double
+    /// 泵端按 0.025 U 取整后的实际总量；旧记录没有这个字段时为 nil。
+    var actualTotal: Double? = nil
     var immediate: Double
     var extended: Double
     var durationMinutes: Int
@@ -445,6 +447,10 @@ struct TempBasalRecord: Identifiable, Codable, Equatable {
     var durationMinutes: Int
     var status: BolusRecord.Status
     var note: String?
+    /// 泵端按 0.025 U 取整后的实际总量；百分比模式或旧记录可能为 nil。
+    var actualTotal: Double? = nil
+
+    var actualOrTotal: Double { actualTotal ?? Double(rate) * Double(durationMinutes) / 60 }
 
     var detailText: String {
         let hours = Double(durationMinutes) / 60

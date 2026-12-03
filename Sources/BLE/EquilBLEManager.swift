@@ -93,6 +93,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
     @Published private(set) var pumpBolusRatioRaw: Int32 = 1
     @Published private(set) var pumpSettingsStatus = "尚未读取泵参数"
     @Published private(set) var isWritingPumpSettings = false
+    @Published private(set) var isReadingPumpSettings = false
+    @Published private(set) var pumpMonitor: EquilPumpMonitor?
 
     @Published private(set) var bolusDeliveryState: BolusDeliveryState = .idle
     @Published private(set) var lastBolusAt: Date?
@@ -146,9 +148,18 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     private var commandIdentity: UInt8 = 0
     private var isPairingBusy = false
+    private enum DeviceQueryPurpose: Equatable {
+        case pairing
+        case refresh
+    }
+    private var deviceQueryPurpose: DeviceQueryPurpose?
     private var confirmWorkItem: DispatchWorkItem?
     private var timeoutWorkItem: DispatchWorkItem?
     private var pairingStartWorkItem: DispatchWorkItem?
+    private var refreshTimeoutWorkItem: DispatchWorkItem?
+    private var settingsReadTimeoutWorkItem: DispatchWorkItem?
+    private var settingsWriteTimeoutWorkItem: DispatchWorkItem?
+    private var receivedSettingParams: Set<UInt8> = []
     private var bolusCompletion: ((Result<Void, BolusDeliveryError>) -> Void)?
     private var bolusTimeoutWorkItem: DispatchWorkItem?
     private var tempBasalCompletion: ((Result<Void, BolusDeliveryError>) -> Void)?
@@ -177,7 +188,15 @@ final class EquilBLEManager: NSObject, ObservableObject {
         central.stopScan()
         isScanning = false
         if linkState == .scanning {
-            linkState = activePeripheral == nil ? .idle : .connected
+            if let peripheral = activePeripheral {
+                switch peripheral.state {
+                case .connected: linkState = .connected
+                case .connecting: linkState = .connecting
+                default: linkState = .idle
+                }
+            } else {
+                linkState = .idle
+            }
         }
         appendLog("停止扫描")
     }
@@ -186,17 +205,25 @@ final class EquilBLEManager: NSObject, ObservableObject {
         guard let peripheral = peripherals[device.id] else { return }
 
         if let password = password {
-            if PairingStore.shared.save(password) {
-                activePassword = password
-                hasStoredPassword = true
-                appendLog("配对密码已保存（6 位）")
-            } else {
-                appendLog("配对密码保存失败：格式不合法")
+            guard PairingStore.isValid(password) else {
+                appendLog("配对密码格式不合法：必须为 6 位数字且不能是 000000")
+                return
             }
+            // 关键：这里只作为本次候选密码，不能先写 Keychain。
+            // 泵确认配对成功后才保存，输错密码不会覆盖原来的正确密码。
+            activePassword = password
+            hasStoredPassword = PairingStore.shared.hasPassword
+            appendLog("使用本次输入密码；配对成功后才保存")
+        } else if let candidate = activePassword, PairingStore.isValid(candidate) {
+            hasStoredPassword = PairingStore.shared.hasPassword
+            appendLog("使用本次候选密码；配对成功后才保存")
         } else if let stored = PairingStore.shared.password {
             activePassword = stored
             hasStoredPassword = true
             appendLog("使用已保存的配对密码")
+        } else {
+            activePassword = nil
+            hasStoredPassword = false
         }
 
         if activePeripheral?.identifier == device.id, activePeripheral?.state == .connected {
@@ -208,12 +235,33 @@ final class EquilBLEManager: NSObject, ObservableObject {
             return
         }
 
+        // 旧链路先取消，旧外设的延迟回调由 delegate 里的 identifier 守卫忽略。
+        if let old = activePeripheral, old.identifier != device.id, old.state != .disconnected {
+            central.cancelPeripheralConnection(old)
+        }
+
         central.stopScan()
         isScanning = false
         activePeripheral = peripheral
         peripheral.delegate = self
         linkState = .connecting
         pairingState = .unpaired
+        notifyReady = false
+        writeCharacteristic = nil
+        frameEnabled = true
+        prefersFFE0 = false
+        pumpSettings = nil
+        pumpAlarmRaw = nil
+        pumpBolusRatioRaw = 1
+        pumpSettingsStatus = "连接中…"
+        isWritingPumpSettings = false
+        isReadingPumpSettings = false
+        receivedSettingParams.removeAll()
+        pumpMonitor = nil
+        deviceQueryPurpose = nil
+        refreshTimeoutWorkItem?.cancel()
+        settingsReadTimeoutWorkItem?.cancel()
+        settingsWriteTimeoutWorkItem?.cancel()
         deviceInfo = nil
         isPairingBusy = false
         rxUnpacker.reset()
@@ -222,18 +270,23 @@ final class EquilBLEManager: NSObject, ObservableObject {
         central.connect(peripheral, options: nil)
     }
 
-    func updateStoredPassword(_ password: String) -> Bool {
-        guard PairingStore.shared.save(password) else { return false }
+    /// 用新密码重新走配对流程，但不在配对成功前保存。
+    /// 这样用户在设置页输错密码时，Keychain 里的旧密码仍然保留。
+    @discardableResult
+    func beginPasswordChange(_ password: String) -> Bool {
+        guard PairingStore.isValid(password) else { return false }
         activePassword = password
-        hasStoredPassword = true
-        appendLog("配对密码已更新（6 位）")
+        hasStoredPassword = PairingStore.shared.hasPassword
+        deviceInfo = nil
+        isPairingBusy = false
+        pairingDetail = "使用新密码重试；配对成功后才保存"
         if notifyReady {
             pairingState = .linkReady
-            pairingDetail = "密码已更新，准备重新配对"
-            isPairingBusy = false
-            deviceInfo = nil
             schedulePairingStart()
+        } else {
+            pairingState = .unpaired
         }
+        appendLog("配对密码只作为候选，等待泵确认后再保存")
         return true
     }
 
@@ -257,12 +310,39 @@ final class EquilBLEManager: NSObject, ObservableObject {
         appendLog("请求断开连接")
     }
 
-    /// 只回读设备信息，不写密码。
+    /// 只回读设备信息，绝不写密码。
     func refreshDeviceInfo() {
-        guard linkState == .connected, notifyReady, activePassword != nil else { return }
-        isPairingBusy = false
-        deviceInfo = nil
-        queryDevice()
+        guard linkState == .connected, notifyReady, !isPairingBusy else {
+            appendLog("刷新设备信息取消：链路未就绪或正在配对")
+            return
+        }
+        guard let password = PairingStore.shared.password else {
+            appendLog("刷新设备信息取消：尚未保存配对密码")
+            return
+        }
+        activePassword = password
+        hasStoredPassword = true
+        deviceQueryPurpose = .refresh
+        pumpSettingsStatus = "读取设备信息…"
+        queryDevice(purpose: .refresh)
+        scheduleRefreshTimeout()
+    }
+
+    private func scheduleRefreshTimeout() {
+        refreshTimeoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.deviceQueryPurpose == .refresh else { return }
+            self.deviceQueryPurpose = nil
+            self.pumpSettingsStatus = "读取设备信息超时；刷新不会写密码"
+            if self.pairingState == .paired {
+                self.pairingDetail = "设备信息刷新超时"
+            } else {
+                self.failPairing("读取设备信息超时")
+            }
+            self.appendLog("设备信息刷新超时")
+        }
+        refreshTimeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
     }
 
     // MARK: - 泵端参数（来自科研版 SDK 的 Setting / ParameterDelivery）
@@ -271,20 +351,38 @@ final class EquilBLEManager: NSObject, ObservableObject {
     /// 三条读命令之间留间隔，避免复用上一包的 ack 字段。
     func readAllPumpParameters() {
         guard linkState == .connected, notifyReady, pairingState == .paired else { return }
+        guard !isReadingPumpSettings else { return }
+        isReadingPumpSettings = true
+        receivedSettingParams.removeAll()
         pumpSettingsStatus = "读取泵参数…"
-        sendCommand(operation: 2, parameter: EquilSettingParameter.setting, data: [],
-                    sourcePort: 4, targetPort: 4, mode: 0)
+
+        settingsReadTimeoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isReadingPumpSettings else { return }
+            self.isReadingPumpSettings = false
+            self.pumpSettingsStatus = "读取泵参数超时，请重新读取"
+            self.appendLog("SETTING 读取超时：未集齐 param 5/10/11")
+        }
+        settingsReadTimeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+
+        if !sendCommand(operation: 2, parameter: EquilSettingParameter.setting, data: [],
+                        sourcePort: 4, targetPort: 4, mode: 0) {
+            isReadingPumpSettings = false
+            pumpSettingsStatus = "读取失败：数据通道未就绪"
+            return
+        }
         appendLog("SETTING 读取请求 op=2 param=5")
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, self.linkState == .connected, self.notifyReady, self.pairingState == .paired else { return }
+            guard let self = self, self.linkState == .connected, self.notifyReady, self.pairingState == .paired else { return }
             self.sendCommand(operation: 2, parameter: EquilSettingParameter.bolusRatio, data: [],
                              sourcePort: 4, targetPort: 4, mode: 0)
             self.appendLog("BOLUS RATIO 读取请求 op=2 param=10")
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
-            guard let self, self.linkState == .connected, self.notifyReady, self.pairingState == .paired else { return }
+            guard let self = self, self.linkState == .connected, self.notifyReady, self.pairingState == .paired else { return }
             self.sendCommand(operation: 2, parameter: EquilSettingParameter.alarm, data: [],
                              sourcePort: 4, targetPort: 4, mode: 0)
             self.appendLog("ALARM 读取请求 op=2 param=11")
@@ -325,22 +423,38 @@ final class EquilBLEManager: NSObject, ObservableObject {
         }
 
         isWritingPumpSettings = true
+        receivedSettingParams.removeAll()
         pumpSettingsStatus = "写入泵参数…"
-        sendCommand(operation: 1, parameter: EquilSettingParameter.setting, data: settingData,
-                    sourcePort: 4, targetPort: 4, mode: 0)
+        settingsWriteTimeoutWorkItem?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isWritingPumpSettings else { return }
+            self.isWritingPumpSettings = false
+            self.pumpSettingsStatus = "写入后未回读确认；请重新读取泵参数并核对"
+            self.appendLog("SETTING 写入超时：未完成回读确认")
+        }
+        settingsWriteTimeoutWorkItem = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timeout)
+
+        if !sendCommand(operation: 1, parameter: EquilSettingParameter.setting, data: settingData,
+                        sourcePort: 4, targetPort: 4, mode: 0) {
+            isWritingPumpSettings = false
+            settingsWriteTimeoutWorkItem?.cancel()
+            pumpSettingsStatus = "写入失败：数据通道未就绪"
+            return false
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
-            guard let self else { return }
+            guard let self = self else { return }
             self.sendCommand(operation: 1, parameter: EquilSettingParameter.bolusRatio, data: ratioData,
                              sourcePort: 4, targetPort: 4, mode: 0)
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
-                guard let self else { return }
+                guard let self = self else { return }
                 self.sendCommand(operation: 1, parameter: EquilSettingParameter.alarm, data: alarmData,
                                  sourcePort: 4, targetPort: 4, mode: 0)
 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.90) { [weak self] in
-                    guard let self else { return }
+                    guard let self = self else { return }
                     self.isWritingPumpSettings = false
                     self.pumpSettingsStatus = "已发送，等待回读"
                     self.readAllPumpParameters()
@@ -363,6 +477,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
         }
         isPairingBusy = false
         deviceInfo = nil
+        deviceQueryPurpose = nil
+        refreshTimeoutWorkItem?.cancel()
         pairingState = .linkReady
         pairingDetail = "准备重新配对"
         startPairingIfPossible()
@@ -417,12 +533,19 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
         bolusCompletion = completion
         bolusDeliveryState = .sending
-        sendCommand(operation: command.operation,
-                    parameter: command.parameter,
-                    data: command.data,
-                    sourcePort: command.sourcePort,
-                    targetPort: command.targetPort,
-                    mode: command.mode)
+        guard notifyReady, writeCharacteristic != nil else {
+            failPendingBolus("数据通道未就绪")
+            return
+        }
+        guard sendCommand(operation: command.operation,
+                          parameter: command.parameter,
+                          data: command.data,
+                          sourcePort: command.sourcePort,
+                          targetPort: command.targetPort,
+                          mode: command.mode) else {
+            failPendingBolus("写入 BLE 失败")
+            return
+        }
         scheduleBolusTimeout()
     }
 
@@ -430,6 +553,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
     func stopBolus(dryRun: Bool, completion: @escaping (Result<Void, BolusDeliveryError>) -> Void) {
         guard linkState == .connected, pairingState == .paired else {
             completion(.failure("泵未连接或未配对"))
+            return
+        }
+        guard bolusCompletion == nil else {
+            completion(.failure("上一条大剂量命令仍在等待回执，未覆盖"))
             return
         }
         let command = EquilDeliveryCommand.stopBolus()
@@ -442,12 +569,15 @@ final class EquilBLEManager: NSObject, ObservableObject {
         }
         bolusCompletion = completion
         bolusDeliveryState = .sending
-        sendCommand(operation: command.operation,
-                    parameter: command.parameter,
-                    data: command.data,
-                    sourcePort: command.sourcePort,
-                    targetPort: command.targetPort,
-                    mode: command.mode)
+        guard sendCommand(operation: command.operation,
+                          parameter: command.parameter,
+                          data: command.data,
+                          sourcePort: command.sourcePort,
+                          targetPort: command.targetPort,
+                          mode: command.mode) else {
+            failPendingBolus("写入 BLE 失败")
+            return
+        }
         scheduleBolusTimeout()
     }
 
@@ -465,12 +595,17 @@ final class EquilBLEManager: NSObject, ObservableObject {
     }
 
     private func handleBolusResponse(operation: UInt8, data: [UInt8]) {
-        guard let completion = bolusCompletion else { return }
+        guard operation == 1, let completion = bolusCompletion else { return }
+        let ack = data.first ?? 0xFF
+        guard ack == 1 else {
+            failPendingBolus(Self.ackFailureText(ack))
+            return
+        }
         bolusTimeoutWorkItem?.cancel()
         bolusCompletion = nil
         bolusDeliveryState = .accepted
         lastBolusAt = Date()
-        appendLog("BOLUS 泵回执 op=\(operation) data=\(data.count)B \(hex(data))")
+        appendLog("BOLUS 泵回执 ack=\(ack)，确认成功")
         completion(.success(()))
     }
 
@@ -479,7 +614,17 @@ final class EquilBLEManager: NSObject, ObservableObject {
         bolusTimeoutWorkItem?.cancel()
         bolusCompletion = nil
         bolusDeliveryState = .failed(reason)
+        appendLog("BOLUS 失败：\(reason)")
         completion(.failure(BolusDeliveryError(message: reason)))
+    }
+
+    private static func ackFailureText(_ ack: UInt8) -> String {
+        switch ack {
+        case 0: return "泵未确认命令（ack=0）"
+        case 2: return "泵拒绝命令（ack=2）"
+        case 3: return "泵忙或参数错误（ack=3）"
+        default: return "泵返回未确认状态（ack=\(ack)）"
+        }
     }
 
     // MARK: - 临时基础率
@@ -518,12 +663,19 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
         tempBasalCompletion = completion
         tempBasalDeliveryState = .sending
-        sendCommand(operation: command.operation,
-                    parameter: command.parameter,
-                    data: command.data,
-                    sourcePort: command.sourcePort,
-                    targetPort: command.targetPort,
-                    mode: command.mode)
+        guard notifyReady, writeCharacteristic != nil else {
+            failPendingTempBasal("数据通道未就绪")
+            return
+        }
+        guard sendCommand(operation: command.operation,
+                          parameter: command.parameter,
+                          data: command.data,
+                          sourcePort: command.sourcePort,
+                          targetPort: command.targetPort,
+                          mode: command.mode) else {
+            failPendingTempBasal("写入 BLE 失败")
+            return
+        }
         scheduleTempBasalTimeout()
     }
 
@@ -552,12 +704,19 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
         tempBasalCompletion = completion
         tempBasalDeliveryState = .sending
-        sendCommand(operation: command.operation,
-                    parameter: command.parameter,
-                    data: command.data,
-                    sourcePort: command.sourcePort,
-                    targetPort: command.targetPort,
-                    mode: command.mode)
+        guard notifyReady, writeCharacteristic != nil else {
+            failPendingTempBasal("数据通道未就绪")
+            return
+        }
+        guard sendCommand(operation: command.operation,
+                          parameter: command.parameter,
+                          data: command.data,
+                          sourcePort: command.sourcePort,
+                          targetPort: command.targetPort,
+                          mode: command.mode) else {
+            failPendingTempBasal("写入 BLE 失败")
+            return
+        }
         scheduleTempBasalTimeout()
     }
 
@@ -575,12 +734,17 @@ final class EquilBLEManager: NSObject, ObservableObject {
     }
 
     private func handleTempBasalResponse(operation: UInt8, data: [UInt8]) {
-        guard let completion = tempBasalCompletion else { return }
+        guard operation == 1, let completion = tempBasalCompletion else { return }
+        let ack = data.first ?? 0xFF
+        guard ack == 1 else {
+            failPendingTempBasal(Self.ackFailureText(ack))
+            return
+        }
         tempBasalTimeoutWorkItem?.cancel()
         tempBasalCompletion = nil
         tempBasalDeliveryState = .accepted
         lastTempBasalAt = Date()
-        appendLog("TEMP 泵回执 op=\(operation) data=\(data.count)B \(hex(data))")
+        appendLog("TEMP 泵回执 ack=\(ack)，确认成功")
         completion(.success(()))
     }
 
@@ -589,6 +753,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         tempBasalTimeoutWorkItem?.cancel()
         tempBasalCompletion = nil
         tempBasalDeliveryState = .failed(reason)
+        appendLog("TEMP 失败：\(reason)")
         completion(.failure(BolusDeliveryError(message: reason)))
     }
 
@@ -618,15 +783,21 @@ final class EquilBLEManager: NSObject, ObservableObject {
         pairingDetail = "正在读取泵信息…"
         appendLog("配对：开始读取泵信息")
 
-        queryDevice()
+        queryDevice(purpose: .pairing)
         scheduleTimeout(seconds: 4, message: "泵未响应查询，请确认已靠近并处于广播状态")
     }
 
-    private func queryDevice() {
+    private func queryDevice(purpose: DeviceQueryPurpose) {
+        deviceQueryPurpose = purpose
         sendCommand(operation: 2, parameter: 0, data: [0, 0, 0, 0],
                     sourcePort: 0, targetPort: 0, mode: 0)
-        pairingState = .querying
-        pairingDetail = "已发送查询，等待泵返回设备信息"
+        switch purpose {
+        case .pairing:
+            pairingState = .querying
+            pairingDetail = "已发送查询，等待泵返回设备信息"
+        case .refresh:
+            pumpSettingsStatus = "读取设备信息…"
+        }
     }
 
     private func writePassword(_ info: EquilDeviceInfo) {
@@ -645,7 +816,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.isPairingBusy else { return }
             self.appendLog("配对：密码已发送，回读确认")
-            self.queryDevice()
+            self.queryDevice(purpose: .pairing)
         }
         confirmWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
@@ -656,8 +827,33 @@ final class EquilBLEManager: NSObject, ObservableObject {
         deviceInfo = info
         appendLog("配对：泵信息 id=\(hex(info.id)) 密码=\(info.model == 0 ? "未设置" : "已设置") version=\(info.version) capacity=\(info.capacity)")
 
-        guard let password = activePassword else { return }
+        // 只有“配对流程”才允许写密码；刷新设备信息永远只读。
+        guard let purpose = deviceQueryPurpose else {
+            appendLog("收到设备信息（非配对/刷新请求），只更新显示，不写密码")
+            return
+        }
+        deviceQueryPurpose = nil
+        refreshTimeoutWorkItem?.cancel()
+
+        guard let password = activePassword ?? PairingStore.shared.password else {
+            failPairing("尚未设置配对密码")
+            return
+        }
+        activePassword = password
         let expected = Int32(PairingStore.encodedValue(password))
+
+        if purpose == .refresh {
+            if info.model == expected {
+                pairingState = .paired
+                pairingDetail = "设备信息已刷新（未写密码）"
+                appendLog("设备信息刷新完成：密码一致，未写入")
+            } else if info.model == 0 {
+                failPairing("泵端未设置密码；刷新不会写入，请重新配对")
+            } else {
+                failPairing("泵端密码与已保存密码不一致，请重新配对")
+            }
+            return
+        }
 
         if info.model == expected {
             completePairing()
@@ -674,17 +870,26 @@ final class EquilBLEManager: NSObject, ObservableObject {
             return
         }
 
-        if info.model != expected {
-            failPairing("泵已设置过其它密码（model=\(info.model)），请向原配对端确认密码")
-        }
+        failPairing("泵已设置过其它密码，请向原配对端确认密码")
     }
 
     private func completePairing() {
         isPairingBusy = false
         confirmWorkItem?.cancel()
         timeoutWorkItem?.cancel()
+        deviceQueryPurpose = nil
+        refreshTimeoutWorkItem?.cancel()
         pairingState = .paired
         pairingDetail = "配对成功，密码与泵一致"
+
+        // 只有泵确认配对成功后才保存密码；输错密码不会覆盖旧密码。
+        if let password = activePassword, PairingStore.shared.save(password) {
+            hasStoredPassword = true
+            appendLog("配对成功：密码已保存到 Keychain")
+        } else {
+            hasStoredPassword = PairingStore.shared.hasPassword
+            appendLog("配对成功，但密码保存失败；旧密码保持不变")
+        }
         appendLog("配对成功：密码与泵一致")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             self?.readAllPumpParameters()
@@ -695,8 +900,19 @@ final class EquilBLEManager: NSObject, ObservableObject {
         isPairingBusy = false
         confirmWorkItem?.cancel()
         timeoutWorkItem?.cancel()
+        deviceQueryPurpose = nil
+        refreshTimeoutWorkItem?.cancel()
         pairingState = .failed
         pairingDetail = message
+
+        // 失败时不要继续用错误候选密码；恢复到 Keychain 里的旧值（如果有）。
+        if let stored = PairingStore.shared.password {
+            activePassword = stored
+            hasStoredPassword = true
+        } else {
+            activePassword = nil
+            hasStoredPassword = false
+        }
         appendLog("配对失败：\(message)")
     }
 
@@ -712,11 +928,15 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     // MARK: - Send / receive
 
+    @discardableResult
     private func sendCommand(operation: UInt8, parameter: UInt8, data: [UInt8],
-                             sourcePort: UInt8, targetPort: UInt8, mode: UInt8) {
-        guard let peripheral = activePeripheral, let characteristic = writeCharacteristic else {
+                             sourcePort: UInt8, targetPort: UInt8, mode: UInt8) -> Bool {
+        guard linkState == .connected, notifyReady,
+              let peripheral = activePeripheral,
+              let characteristic = writeCharacteristic,
+              peripheral.state == .connected else {
             appendLog("发送失败：数据通道未就绪")
-            return
+            return false
         }
 
         let payload: [UInt8] = [operation, parameter] + data
@@ -728,13 +948,17 @@ final class EquilBLEManager: NSObject, ObservableObject {
                                                identity: commandIdentity)
         commandIdentity = (commandIdentity + 1) & 0x3F
 
+        var wroteAny = false
         for packet in packets {
             let framed = frameEnabled ? EquilFrameCodec.pack(packet) : packet
             let type: CBCharacteristicWriteType =
                 characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
             peripheral.writeValue(Data(framed), for: characteristic, type: type)
-            appendLog("TX \(framed.count)B \(hex(framed))")
+            // 不打印完整帧：配对密码编码值就在 TX 帧里。
+            appendLog("TX \(framed.count)B op=\(operation) param=\(parameter) data=\(data.count)B")
+            wroteAny = true
         }
+        return wroteAny
     }
 
     private func handleNotification(_ data: [UInt8]) {
@@ -761,11 +985,11 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     private func handlePacket(_ packetBytes: [UInt8]) {
         guard let packet = EquilDevComm.parse(packetBytes) else {
-            appendLog("RX 非法包 \(hex(packetBytes))")
+            appendLog("RX 非法包 \(packetBytes.count)B")
             return
         }
 
-        appendLog("RX \(packetBytes.count)B \(hex(packetBytes))")
+        appendLog("RX \(packetBytes.count)B")
 
         if packet.offset == 0 {
             rxPayload = packet.data
@@ -819,10 +1043,12 @@ final class EquilBLEManager: NSObject, ObservableObject {
         if parameter == EquilSettingParameter.setting,
            let snapshot = EquilPumpSettingSnapshot(data: data) {
             pumpSettings = snapshot
+            receivedSettingParams.insert(parameter)
             pumpSettingsStatus = "泵参数已读取"
             appendLog("SETTING 回读：低药量 \(String(format: "%.2f", snapshot.reservoirLowUnits))U"
                       + " 最大大剂量 \(String(format: "%.2f", snapshot.bolusLimitUnits))U"
                       + " 最大基础率 \(String(format: "%.2f", snapshot.basalLimitUnits))U/h")
+            markSettingReadIfComplete()
         }
 
         if parameter == EquilSettingParameter.bolusRatio, data.count >= 4 {
@@ -833,8 +1059,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
             if raw > 0 {
                 pumpBolusRatioRaw = raw
             }
+            receivedSettingParams.insert(parameter)
             pumpSettingsStatus = "泵参数已读取（大剂量速率）"
             appendLog("BOLUS RATIO 回读：ratio=\(raw) → \(EquilBolusRate.text(forRatio: raw))")
+            markSettingReadIfComplete()
         }
 
         if parameter == EquilSettingParameter.alarm, data.count >= 4 {
@@ -843,13 +1071,36 @@ final class EquilBLEManager: NSObject, ObservableObject {
                 | (UInt32(data[2]) << 16)
                 | (UInt32(data[3]) << 24))
             pumpAlarmRaw = raw
+            receivedSettingParams.insert(parameter)
             pumpSettingsStatus = "泵参数已读取（提示音）"
             appendLog("ALARM 回读：\(raw)")
+            markSettingReadIfComplete()
+        }
+
+        if parameter == 1, rxSourcePort == 5,
+           let monitor = EquilPumpHistoryParser.parse(data) {
+            pumpMonitor = monitor
+            BolusStore.shared.recordPumpEvent(monitor.event)
+            appendLog("PUMP 状态 电池=\(monitor.batteryText) 余量=\(monitor.reservoirText) "
+                      + "事件=\(monitor.event.typeTitle) 等级=\(monitor.event.levelTitle)")
         }
 
         if rxSourcePort == 0, parameter == 0, let info = EquilDeviceInfo.parse(data) {
             handleDeviceInfo(info)
         }
+    }
+
+    private func markSettingReadIfComplete() {
+        guard receivedSettingParams.isSuperset(of: [
+            EquilSettingParameter.setting,
+            EquilSettingParameter.bolusRatio,
+            EquilSettingParameter.alarm
+        ]) else { return }
+        settingsReadTimeoutWorkItem?.cancel()
+        settingsWriteTimeoutWorkItem?.cancel()
+        isReadingPumpSettings = false
+        isWritingPumpSettings = false
+        pumpSettingsStatus = "泵参数已读取"
     }
 
     private func resetReceiveBuffer() {
@@ -872,8 +1123,15 @@ final class EquilBLEManager: NSObject, ObservableObject {
         deviceInfo = nil
         pumpSettings = nil
         pumpAlarmRaw = nil
+        pumpBolusRatioRaw = 1
+        pumpMonitor = nil
         pumpSettingsStatus = "连接已断开"
         isWritingPumpSettings = false
+        isReadingPumpSettings = false
+        receivedSettingParams.removeAll()
+        deviceQueryPurpose = nil
+        activePassword = PairingStore.shared.password
+        hasStoredPassword = PairingStore.shared.hasPassword
         rxUnpacker.reset()
         rawBuffer.removeAll()
         resetReceiveBuffer()
@@ -881,6 +1139,9 @@ final class EquilBLEManager: NSObject, ObservableObject {
         confirmWorkItem?.cancel()
         timeoutWorkItem?.cancel()
         pairingStartWorkItem?.cancel()
+        refreshTimeoutWorkItem?.cancel()
+        settingsReadTimeoutWorkItem?.cancel()
+        settingsWriteTimeoutWorkItem?.cancel()
         bolusTimeoutWorkItem?.cancel()
         if bolusCompletion != nil {
             failPendingBolus("连接已断开")
@@ -929,9 +1190,11 @@ extension EquilBLEManager: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         bluetoothStateText = stateText(central.state)
         appendLog("蓝牙状态：\(bluetoothStateText)")
-        if central.state != .poweredOn, isScanning {
+        if central.state != .poweredOn {
             isScanning = false
-            linkState = .idle
+            if linkState != .idle {
+                resetLink()
+            }
         }
     }
 
@@ -962,6 +1225,11 @@ extension EquilBLEManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard activePeripheral?.identifier == peripheral.identifier else {
+            appendLog("忽略旧外设连接回调：\(peripheral.name ?? "设备")")
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
         linkState = .connected
         connectedName = peripheral.name
         lastConnectedAt = Date()
@@ -972,6 +1240,7 @@ extension EquilBLEManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else { return }
         linkState = .failed
         pairingState = .failed
         pairingDetail = error?.localizedDescription ?? "连接失败"
@@ -981,6 +1250,10 @@ extension EquilBLEManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager,
                         didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else {
+            appendLog("忽略旧外设断开回调：\(peripheral.name ?? "设备")")
+            return
+        }
         appendLog("已断开 \(peripheral.name ?? "设备")\(error.map { "：\($0.localizedDescription)" } ?? "")")
         resetLink()
     }
@@ -988,6 +1261,7 @@ extension EquilBLEManager: CBCentralManagerDelegate {
 
 extension EquilBLEManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else { return }
         if let error = error {
             appendLog("发现服务失败：\(error.localizedDescription)")
             return
@@ -1001,6 +1275,7 @@ extension EquilBLEManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral,
                     didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else { return }
         if let error = error {
             appendLog("发现特征失败：\(error.localizedDescription)")
             return
@@ -1045,8 +1320,13 @@ extension EquilBLEManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral,
                     didUpdateNotificationStateFor characteristic: CBCharacteristic,
                     error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else { return }
         if let error = error {
             appendLog("订阅失败：\(error.localizedDescription)")
+            return
+        }
+        guard characteristic.isNotifying else {
+            appendLog("订阅未生效：\(characteristic.uuid.uuidString)")
             return
         }
         notifyReady = true
@@ -1057,12 +1337,26 @@ extension EquilBLEManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral,
                     didUpdateValueFor characteristic: CBCharacteristic,
                     error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else { return }
         if let error = error {
             appendLog("接收失败：\(error.localizedDescription)")
             return
         }
         guard let data = characteristic.value, !data.isEmpty else { return }
         handleNotification([UInt8](data))
+    }
+
+    func peripheral(_ peripheral: CBPeripheral,
+                    didWriteValueFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        guard activePeripheral?.identifier == peripheral.identifier else { return }
+        if let error = error {
+            appendLog("写入失败：\(error.localizedDescription)")
+            if isWritingPumpSettings {
+                isWritingPumpSettings = false
+                pumpSettingsStatus = "写入失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral,

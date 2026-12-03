@@ -74,6 +74,9 @@ struct OverviewView: View {
     // MARK: - 状态横幅
 
     private var bannerText: (text: String, tone: StatusTone)? {
+        if let alarm = ble.pumpMonitor?.event, alarm.isAlarm {
+            return ("泵报警：\(alarm.typeTitle) · \(alarm.levelTitle)；请立即查看泵端。", .critical)
+        }
         if ble.pairingState == .failed {
             return (ble.pairingDetail, .critical)
         }
@@ -121,11 +124,14 @@ struct OverviewView: View {
             Row(label: "固件版本", value: ble.deviceInfo.map { "\($0.version)" } ?? "—", color: .primary),
             Row(label: "运行模式", value: isPaired ? "已配对" : "—", color: isPaired ? .green : .primary),
             Row(label: "最后连接", value: lastConnectedText, color: .primary),
-            Row(label: "电池", value: "—", color: .primary),
-            Row(label: "胰岛素储药器", value: "—", color: .primary),
-            Row(label: "基础速率", value: String(format: "%.2f U/h", bolus.profile.safeBasalRate), color: .primary),
+            Row(label: "电池", value: ble.pumpMonitor?.batteryText ?? "—", color: .primary),
+            Row(label: "胰岛素储药器", value: ble.pumpMonitor?.reservoirText ?? "—", color: .primary),
+            Row(label: "基础速率",
+                value: ble.pumpMonitor.map { String(format: "%.3f U/h", $0.basalUnitsPerHour) }
+                    ?? String(format: "%.2f U/h", bolus.profile.safeBasalRate),
+                color: .primary),
             Row(label: "临时基础速率", value: lastTempBasalText, color: .primary),
-            Row(label: "总输送量", value: "—", color: .primary),
+            Row(label: "安全台账累计", value: String(format: "%.2f U", ledgerTotal), color: .primary),
             Row(label: "最后一次注射", value: lastBolusText, color: .primary),
             Row(label: "今日大剂量", value: String(format: "%.2f U", bolus.todayTotal), color: .primary)
         ]
@@ -178,10 +184,21 @@ struct OverviewView: View {
     }
 
     private var lastTempBasalText: String {
+        if let active = bolus.activeTempRecord {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MM/dd HH:mm"
+            return String(format: "%.2f U/h · 当前 · %@", active.rate, formatter.string(from: active.date))
+        }
         guard let record = bolus.lastTempRecord else { return "—" }
         let formatter = DateFormatter()
         formatter.dateFormat = "MM/dd HH:mm"
         return String(format: "%.2f U/h · %@", record.rate, formatter.string(from: record.date))
+    }
+
+    private var ledgerTotal: Double {
+        bolus.safetyLedger
+            .filter { $0.isCounted }
+            .reduce(0.0) { $0 + $1.units }
     }
 
     // MARK: - 动作方格

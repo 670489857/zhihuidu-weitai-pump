@@ -23,6 +23,8 @@ struct SettingsView: View {
     @State private var showTempConfirm = false
     @State private var showCancelTempConfirm = false
     @State private var showCancelBolusConfirm = false
+    @State private var showLiveDeliveryConfirm = false
+    @State private var actionMessage: String?
 
     var body: some View {
         ScrollView {
@@ -35,6 +37,7 @@ struct SettingsView: View {
                 speedCard
                 maxBasalCard
                 lowReservoirCard
+                pumpStatusCard
                 safetyLimitsCard
                 pumpSettingsStatusCard
                 deliveryCard
@@ -72,7 +75,8 @@ struct SettingsView: View {
             maxBolusText = String(format: "%.2f", bolus.profile.safeMaxBolus)
             maxBasalText = String(format: "%.2f", bolus.profile.safeMaxBasalRate)
             lowReservoirText = String(format: "%.0f", bolus.lowReservoirThreshold)
-            if ble.linkState == .connected, ble.pairingState == .paired {
+            if ble.linkState == .connected, ble.pairingState == .paired,
+               !ble.isReadingPumpSettings {
                 ble.readAllPumpParameters()
             }
         }
@@ -98,13 +102,33 @@ struct SettingsView: View {
             Button("保留", role: .cancel) {}
             Button("取消临时基础率", role: .destructive) { cancelTempBasal() }
         } message: {
-            Text("将向已配对泵发送取消命令。")
+            Text(bolus.liveDeliveryEnabled
+                 ? "将向已配对泵发送取消临时基础率命令。"
+                 : "当前是干跑：只记录日志，不会向泵写入。")
         }
         .alert("取消大剂量？", isPresented: $showCancelBolusConfirm) {
             Button("保留", role: .cancel) {}
             Button("停止输注", role: .destructive) { cancelBolus() }
         } message: {
-            Text("将向已配对泵发送停止大剂量命令。")
+            Text(bolus.liveDeliveryEnabled
+                 ? "将向已配对泵发送停止大剂量命令。"
+                 : "当前是干跑：只记录日志，不会向泵写入。")
+        }
+        .alert("开启真实下发？", isPresented: $showLiveDeliveryConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("开启真实下发", role: .destructive) {
+                bolus.liveDeliveryEnabled = true
+            }
+        } message: {
+            Text("开启后确认页会向泵写入。请先完成台架/真机验证，并保留泵端物理急停手段。")
+        }
+        .alert("操作结果", isPresented: Binding(
+            get: { actionMessage != nil },
+            set: { if !$0 { actionMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { actionMessage = nil }
+        } message: {
+            Text(actionMessage ?? "")
         }
     }
 
@@ -112,7 +136,7 @@ struct SettingsView: View {
 
     private var quickBolusUnits: Double? {
         let value = Double(quickBolusText.replacingOccurrences(of: ",", with: "."))
-        guard let value, value > 0 else { return nil }
+        guard let value = value, value > 0 else { return nil }
         return value
     }
 
@@ -155,12 +179,13 @@ struct SettingsView: View {
 
     private var tempRate: Double? {
         let value = Double(tempRateText.replacingOccurrences(of: ",", with: "."))
-        guard let value, value > 0 else { return nil }
+        guard let value = value, value > 0 else { return nil }
         return value
     }
 
     private var tempMinutes: Int? {
-        guard let value = Int(tempMinutesText.trimmingCharacters(in: .whitespaces)), value > 0 else { return nil }
+        guard let value = Int(tempMinutesText.trimmingCharacters(in: .whitespaces)),
+              (30...1440).contains(value) else { return nil }
         return value
     }
 
@@ -204,7 +229,7 @@ struct SettingsView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
-                Text("绝对值下发，1…1440 分钟；到达时长后泵应自动恢复基础率。")
+                Text("绝对值下发，30…1440 分钟（泵端最小 30 分钟）；到达时长后泵应自动恢复基础率。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -215,7 +240,7 @@ struct SettingsView: View {
 
     private var squareUnits: Double? {
         let value = Double(squareUnitsText.replacingOccurrences(of: ",", with: "."))
-        guard let value, value > 0 else { return nil }
+        guard let value = value, value > 0 else { return nil }
         return value
     }
 
@@ -278,9 +303,17 @@ struct SettingsView: View {
     }
 
     private var tempBasalStatusText: String {
-        guard let last = bolus.lastTempRecord else { return "当前：无" }
-        return String(format: "当前：%.2f U/h · %.1f 小时（%@）",
-                      last.rate, Double(last.durationMinutes) / 60, Self.timeText(last.date))
+        if let active = bolus.activeTempRecord {
+            return String(format: "当前：%.2f U/h · 剩余约 %.0f 分钟（%@）",
+                          active.rate,
+                          max(0, active.date.addingTimeInterval(Double(active.durationMinutes) * 60).timeIntervalSinceNow / 60),
+                          Self.timeText(active.date))
+        }
+        if let last = bolus.lastTempRecord {
+            return String(format: "当前：无 · 上次 %.2f U/h / %.0f 分钟（%@）",
+                          last.rate, Double(last.durationMinutes), Self.timeText(last.date))
+        }
+        return "当前：无"
     }
 
     private var squareStatusText: String {
@@ -336,11 +369,36 @@ struct SettingsView: View {
     }
 
     private func cancelTempBasal() {
-        ble.cancelTempBasal(dryRun: !bolus.liveDeliveryEnabled) { _ in }
+        let dryRun = !bolus.liveDeliveryEnabled
+        ble.cancelTempBasal(dryRun: dryRun) { result in
+            switch result {
+            case .success:
+                if dryRun {
+                    let record = TempBasalRecord(mode: .absolute,
+                                                 percent: 0,
+                                                 rate: bolus.activeTempRecord?.rate ?? 0,
+                                                 durationMinutes: 0,
+                                                 status: .dryRun,
+                                                 note: "干跑：取消临时基础率")
+                    bolus.insertTemp(record)
+                }
+                actionMessage = dryRun ? "干跑完成：取消命令只写日志。" : "泵已回执，取消临时基础率命令已下发。"
+            case .failure(let error):
+                actionMessage = "取消临时基础率失败：\(error.message)"
+            }
+        }
     }
 
     private func cancelBolus() {
-        ble.stopBolus(dryRun: !bolus.liveDeliveryEnabled) { _ in }
+        let dryRun = !bolus.liveDeliveryEnabled
+        ble.stopBolus(dryRun: dryRun) { result in
+            switch result {
+            case .success:
+                actionMessage = dryRun ? "干跑完成：停止命令只写日志。" : "泵已回执，停止大剂量命令已下发。"
+            case .failure(let error):
+                actionMessage = "停止大剂量失败：\(error.message)"
+            }
+        }
     }
 
     private static func timeText(_ date: Date) -> String {
@@ -434,7 +492,7 @@ struct SettingsView: View {
                     Button {
                         savePassword()
                     } label: {
-                        Text(ble.hasStoredPassword ? "更新密码" : "保存密码")
+                        Text(ble.hasStoredPassword ? "验证并更换" : "验证并保存")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
@@ -469,7 +527,7 @@ struct SettingsView: View {
                         .foregroundStyle(passwordMessage.contains("失败") ? Color.red : Color.secondary)
                 }
 
-                Text("保存后会立即用新密码重试配对；已配对时修改密码可能被泵拒绝。")
+                Text("不会先保存再配对：输入后只是候选密码，泵确认配对成功后才写入 Keychain；输错不会覆盖原来的正确密码。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -482,13 +540,14 @@ struct SettingsView: View {
             passwordMessage = "密码格式不正确"
             return
         }
-        if ble.updateStoredPassword(password) {
-            passwordMessage = "密码已保存"
-            if ble.linkState == .connected {
-                ble.retryPairing()
-            }
+        // 不在这里保存 Keychain。先作为候选密码去配对，泵确认成功后才落盘；
+        // 输错密码不会覆盖原来的正确密码。
+        if ble.beginPasswordChange(password) {
+            passwordMessage = ble.linkState == .connected
+                ? "已用新密码重试配对；配对成功后才保存。"
+                : "已记录本次候选密码；连接并配对成功后才保存。"
         } else {
-            passwordMessage = "保存失败"
+            passwordMessage = "密码格式不正确"
         }
     }
 
@@ -652,6 +711,45 @@ struct SettingsView: View {
         bolus.lowReservoirThreshold = (value * 10).rounded() / 10
     }
 
+    // MARK: - 泵状态
+
+    private var pumpStatusCard: some View {
+        AapsCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("泵端状态")
+                        .font(.system(size: 17, weight: .semibold))
+                    Spacer()
+                    if let monitor = ble.pumpMonitor {
+                        Text("更新 \(Self.timeText(monitor.receivedAt))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let monitor = ble.pumpMonitor {
+                    InfoRow(label: "电池", value: monitor.batteryText)
+                    Divider()
+                    InfoRow(label: "储药器余量", value: monitor.reservoirText)
+                    Divider()
+                    InfoRow(label: "泵端基础速率", value: String(format: "%.3f U/h", monitor.basalUnitsPerHour))
+                    Divider()
+                    InfoRow(label: "泵端大剂量速率", value: String(format: "%.3f U/h", monitor.bolusUnitsPerHour))
+                    if let event = bolus.pumpEvents.first {
+                        Divider()
+                        Text("最近事件：\(event.detailText)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(event.isAlarm ? Color.red : Color.secondary)
+                    }
+                } else {
+                    Text("等待泵上报状态。科研版 SDK 通过 EntityHistory 推送电池、储药器余量和事件；收到后会自动填入。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
     private var safetyLimitsCard: some View {
         AapsCard {
             VStack(alignment: .leading, spacing: 18) {
@@ -676,7 +774,7 @@ struct SettingsView: View {
                           step: 1,
                           display: String(format: "%.0f U", bolus.profile.reserveLowerLimit))
 
-                Text("单次、每小时累计、最短间隔会在下发前拦截；余量保留下限暂未实现，待验证（目前没有储药器余量数据）。")
+                Text("单次、每小时累计、最短间隔、余量保留下限都会在下发前拦截；余量保留下限在收到泵端余量后生效。安全台账独立保存，清空输注记录不会清空它。")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
             }
@@ -708,6 +806,7 @@ struct SettingsView: View {
             && ble.pairingState == .paired
             && ble.pumpSettings != nil
             && !ble.isWritingPumpSettings
+            && !ble.isReadingPumpSettings
     }
 
     private func writePumpSettingsToPump() {
@@ -758,7 +857,7 @@ struct SettingsView: View {
                     .font(.system(size: 13, weight: .medium))
                     .buttonStyle(.plain)
                     .foregroundStyle(AppTheme.accent)
-                    .disabled(ble.linkState != .connected || ble.pairingState != .paired)
+                    .disabled(ble.linkState != .connected || ble.pairingState != .paired || ble.isReadingPumpSettings)
 
                     Spacer()
 
@@ -783,7 +882,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 CardTitle(title: "大剂量下发", caption: "大剂量与临时基础率共用；默认干跑，只生成命令与日志，不写泵。")
 
-                Toggle(isOn: $bolus.liveDeliveryEnabled) {
+                Toggle(isOn: liveDeliveryBinding) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("允许真实下发")
                             .font(.subheadline.weight(.medium))
@@ -800,6 +899,19 @@ struct SettingsView: View {
         }
     }
 
+    private var liveDeliveryBinding: Binding<Bool> {
+        Binding(
+            get: { bolus.liveDeliveryEnabled },
+            set: { newValue in
+                if newValue {
+                    showLiveDeliveryConfirm = true
+                } else {
+                    bolus.liveDeliveryEnabled = false
+                }
+            }
+        )
+    }
+
     // MARK: - 记录
 
     private var recordsCard: some View {
@@ -808,8 +920,17 @@ struct SettingsView: View {
                 CardTitle(title: "输注记录", caption: "只保存在本机，不上传。")
 
                 InfoRow(label: "大剂量记录", value: "\(bolus.records.count) 条")
-                InfoRow(label: "今日大剂量", value: String(format: "%.2f U", bolus.todayTotal))
+                InfoRow(label: "今日已确认大剂量", value: String(format: "%.2f U", bolus.todayTotal))
                 InfoRow(label: "临时基础率记录", value: "\(bolus.tempRecords.count) 条")
+                Divider()
+                InfoRow(label: "安全台账", value: "\(bolus.safetyLedger.count) 条")
+                InfoRow(label: "近 1 小时实际下发", value: String(format: "%.2f U", bolus.safetyHourTotal))
+                if let last = bolus.safetyLastBolusAt {
+                    InfoRow(label: "最近一次实际下发", value: Self.timeText(last))
+                }
+                Text("安全台账独立保存；清空下面的输注记录不会清空它，也不能用它重置最短间隔或每小时累计。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
 
                 if !bolus.records.isEmpty || !bolus.tempRecords.isEmpty {
                     HStack(spacing: 10) {
@@ -865,6 +986,44 @@ struct SettingsView: View {
                         Text("\(ble.log.count)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 12)
+                }
+                .buttonStyle(.plain)
+
+                Divider()
+
+                NavigationLink {
+                    BolusView()
+                        .environmentObject(ble)
+                        .environmentObject(bolus)
+                } label: {
+                    HStack {
+                        Label("大剂量页面", systemImage: "syringe")
+                            .font(.subheadline)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 12)
+                }
+                .buttonStyle(.plain)
+
+                Divider()
+
+                NavigationLink {
+                    BasalView()
+                        .environmentObject(ble)
+                        .environmentObject(bolus)
+                } label: {
+                    HStack {
+                        Label("临时基础率页面", systemImage: "drop")
+                            .font(.subheadline)
+                        Spacer()
                         Image(systemName: "chevron.right")
                             .font(.caption)
                             .foregroundStyle(.tertiary)

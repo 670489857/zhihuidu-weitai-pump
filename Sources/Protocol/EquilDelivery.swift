@@ -72,9 +72,35 @@ enum EquilDeliveryCommand {
     /// 字段：amount0 raw / interval0 秒 / amount1 raw / interval1 秒，小端 int32。
     /// interval0 按泵端速率折算：1.5 U/min → 40 秒/U，3 U/min → 20 秒/U。
     static func bolus(_ plan: BolusPlan, bolusRate: Double) -> EquilCommand {
+        let parts = bolusAmounts(plan)
+        let intervalExtended = max(0, plan.durationMinutes) * 60
+
+        var interval0 = (parts.immediateAmount + 49) / 50
+        if interval0 > 1 {
+            interval0 *= Int(EquilBolusRate.ratio(forUnitsPerMinute: bolusRate))
+            if (parts.immediateStep * 360000) / (interval0 * 25) <= 11200 {
+                interval0 -= 1
+            }
+        }
+
+        let data = int32LE(rawAmount(parts.immediateAmount))
+            + int32LE(Int32(interval0))
+            + int32LE(rawAmount(parts.extendedAmount))
+            + int32LE(Int32(intervalExtended))
+
+        return EquilCommand(operation: 1, parameter: bolusParameter, data: data, sourcePort: 4, targetPort: 4)
+    }
+
+    /// 按 `ProfileBolus` 的 raw 字段还原泵端实际会接收的总量。
+    /// raw 单位是 0.00625 U（25/4 mU），与 0.025 U 的 4 个 raw 步进一致。
+    static func actualBolusUnits(_ plan: BolusPlan) -> Double {
+        let parts = bolusAmounts(plan)
+        return Double(Int(rawAmount(parts.immediateAmount)) + Int(rawAmount(parts.extendedAmount))) * 0.00625
+    }
+
+    private static func bolusAmounts(_ plan: BolusPlan) -> (immediateAmount: Int, immediateStep: Int, extendedAmount: Int) {
         let total = Int(milliUnits(plan.total))
         let extended = Int(milliUnits(plan.extended))
-        let intervalExtended = max(0, plan.durationMinutes) * 60
 
         // 与 SDK 的 setBolusProfile 相同：总量先向上取整到 25（0.025 U）。
         let roundedTotal = ((max(0, total) + 24) / 25) * 25
@@ -82,21 +108,7 @@ enum EquilDeliveryCommand {
         let immediateStep = (immediateBase + 24) / 25
         let immediateAmount = immediateStep * 25
         let extendedAmount = max(0, roundedTotal - immediateAmount)
-
-        var interval0 = (immediateAmount + 49) / 50
-        if interval0 > 1 {
-            interval0 *= Int(EquilBolusRate.ratio(forUnitsPerMinute: bolusRate))
-            if (immediateStep * 360000) / (interval0 * 25) <= 11200 {
-                interval0 -= 1
-            }
-        }
-
-        let data = int32LE(rawAmount(immediateAmount))
-            + int32LE(Int32(interval0))
-            + int32LE(rawAmount(extendedAmount))
-            + int32LE(Int32(intervalExtended))
-
-        return EquilCommand(operation: 1, parameter: bolusParameter, data: data, sourcePort: 4, targetPort: 4)
+        return (immediateAmount, immediateStep, extendedAmount)
     }
 
     /// 停止大剂量 / 取消扩展段：op=1，param=3，16 字节全 0。
@@ -113,6 +125,19 @@ enum EquilDeliveryCommand {
     /// 字段：amount raw / interval 秒，小端 int32。
     /// 绝对值会先按 rate × 秒 / 3600 折算成总量；百分比用 `Int32.min + percent` 标记。
     static func tempBasal(_ plan: TempBasalPlan) -> EquilCommand {
+        let parts = tempBasalParts(plan)
+        let data = int32LE(parts.raw) + int32LE(Int32(parts.interval))
+        return EquilCommand(operation: 1, parameter: tempBasalParameter, data: data, sourcePort: 4, targetPort: 4)
+    }
+
+    /// 绝对值临时基础率按 raw 还原泵端实际总量；百分比模式只能按目标速率估算。
+    static func actualTempBasalUnits(_ plan: TempBasalPlan) -> Double {
+        guard plan.mode == .absolute else { return plan.totalUnits }
+        let parts = tempBasalParts(plan)
+        return Double(parts.raw) * 0.00625
+    }
+
+    private static func tempBasalParts(_ plan: TempBasalPlan) -> (raw: Int32, interval: Int) {
         let interval = max(0, plan.durationMinutes) * 60
         let amount: Int32
 
@@ -133,9 +158,7 @@ enum EquilDeliveryCommand {
         } else {
             raw = amount
         }
-
-        let data = int32LE(raw) + int32LE(Int32(interval))
-        return EquilCommand(operation: 1, parameter: tempBasalParameter, data: data, sourcePort: 4, targetPort: 4)
+        return (raw, interval)
     }
 
     /// 取消临时基础率：op=1，param=4，8 字节全 0。

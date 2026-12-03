@@ -9,6 +9,7 @@ struct HistoryView: View {
     private enum Scope: String, CaseIterable, Identifiable {
         case bolus
         case tempBasal
+        case pumpEvents
 
         var id: String { rawValue }
 
@@ -16,6 +17,7 @@ struct HistoryView: View {
             switch self {
             case .bolus: return "大剂量"
             case .tempBasal: return "临时基础率"
+            case .pumpEvents: return "泵事件"
             }
         }
     }
@@ -75,6 +77,8 @@ struct HistoryView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .opacity(scope == .pumpEvents ? 0.35 : 1)
+                .disabled(scope == .pumpEvents)
 
                 .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                 .listRowBackground(Color.clear)
@@ -97,7 +101,7 @@ struct HistoryView: View {
                         }
                     }
                 }
-            } else {
+            } else if scope == .tempBasal {
                 if tempRecords.isEmpty {
                     emptyRow("暂无临时基础率记录")
                 } else {
@@ -114,6 +118,16 @@ struct HistoryView: View {
                         }
                     }
                 }
+            } else {
+                if store.pumpEvents.isEmpty {
+                    emptyRow("暂无泵事件；收到泵端 EntityHistory 后会自动记录")
+                } else {
+                    Section("泵事件") {
+                        ForEach(store.pumpEvents) { event in
+                            PumpEventRow(event: event)
+                        }
+                    }
+                }
             }
         }
         .listStyle(.insetGrouped)
@@ -121,11 +135,19 @@ struct HistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                if !store.records.isEmpty || !store.tempRecords.isEmpty {
+                if let exportURL = store.makeHistoryExportFile() {
+                    ShareLink(item: exportURL) {
+                        Label("导出", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if !store.records.isEmpty || !store.tempRecords.isEmpty || !store.pumpEvents.isEmpty {
                     Button("清空") {
                         switch scope {
                         case .bolus: store.clearRecords()
                         case .tempBasal: store.clearTempRecords()
+                        case .pumpEvents: store.clearPumpEvents()
                         }
                     }
                     .foregroundStyle(.red)
@@ -147,15 +169,26 @@ struct HistoryView: View {
     @ViewBuilder
     private var summaryRow: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if scope == .bolus {
-                InfoRow(label: "今日总量", value: String(format: "%.2f U", store.todayTotal))
+            switch scope {
+            case .bolus:
+                InfoRow(label: "今日已确认总量", value: String(format: "%.2f U", store.todayTotal))
                 InfoRow(label: "今日次数", value: "\(store.todayCount)")
                 InfoRow(label: "记录总数", value: "\(store.records.count)")
-            } else {
+            case .tempBasal:
                 InfoRow(label: "今日次数", value: "\(todayTempCount)")
                 InfoRow(label: "记录总数", value: "\(store.tempRecords.count)")
-                InfoRow(label: "最近速率",
-                        value: store.lastTempRecord.map { String(format: "%.2f U/h", $0.rate) } ?? "—")
+                if let active = store.activeTempRecord {
+                    InfoRow(label: "当前临时基础率",
+                            value: String(format: "%.2f U/h · 剩余 %.0f 分钟",
+                                          active.rate,
+                                          max(0, active.date.addingTimeInterval(Double(active.durationMinutes) * 60).timeIntervalSinceNow / 60)))
+                } else {
+                    InfoRow(label: "当前临时基础率", value: "无")
+                }
+            case .pumpEvents:
+                InfoRow(label: "事件总数", value: "\(store.pumpEvents.count)")
+                InfoRow(label: "报警数", value: "\(store.pumpEvents.filter { $0.isAlarm }.count)")
+                InfoRow(label: "最近事件", value: store.pumpEvents.first?.detailText ?? "—")
             }
         }
         .padding(.vertical, 2)
@@ -164,7 +197,7 @@ struct HistoryView: View {
     private var todayTempCount: Int {
         let calendar = Calendar.current
         return store.tempRecords.filter {
-            calendar.isDateInToday($0.date) && $0.status != .failed && $0.status != .cancelled
+            calendar.isDateInToday($0.date) && $0.status == .sent
         }.count
     }
 }
@@ -191,6 +224,13 @@ private struct HistoryRow: View {
                 Text(record.splitText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                if let actual = record.actualTotal,
+                   abs(actual - record.total) > 0.0001 {
+                    Text(String(format: "泵端实际 %.3f U（0.025 U 取整）", actual))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
 
                 Text(record.detailText)
                     .font(.caption2)
@@ -236,6 +276,13 @@ private struct TempBasalHistoryRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                if let actual = record.actualTotal,
+                   abs(actual - record.rate * Double(record.durationMinutes) / 60) > 0.0001 {
+                    Text(String(format: "泵端实际 %.3f U（0.025 U 取整）", actual))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
                 if let note = record.note, !note.isEmpty {
                     Text(note)
                         .font(.caption2)
@@ -250,6 +297,62 @@ private struct TempBasalHistoryRow: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
+    }
+}
+
+private struct PumpEventRow: View {
+    let event: PumpEvent
+
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd HH:mm"
+        return formatter
+    }()
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(event.typeTitle)
+                        .font(.system(size: 17, weight: .semibold))
+                    PumpEventLevelBadge(level: event.level, title: event.levelTitle)
+                }
+                Text("事件序号 \(event.eventIndex) · 端口 \(event.eventPort) · 值 \(event.value)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            Spacer(minLength: 8)
+
+            Text(Self.formatter.string(from: event.date))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct PumpEventLevelBadge: View {
+    let level: UInt8
+    let title: String
+
+    private var color: Color {
+        switch level {
+        case 0: return .secondary
+        case 1: return .orange
+        case 2: return .red
+        default: return .red
+        }
+    }
+
+    var body: some View {
+        Text(title)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.12))
+            .clipShape(Capsule())
     }
 }
 

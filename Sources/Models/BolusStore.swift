@@ -49,14 +49,24 @@ final class BolusStore: ObservableObject {
         didSet { defaults.set(liveDeliveryEnabled, forKey: Keys.liveDelivery) }
     }
 
-    /// 报警方式：暂未接入泵端配置，仅保存 App 侧选择。
+    /// 报警方式：已接入泵端提示音设置。
     @Published var alarmStyle: AlarmStyle {
         didSet { defaults.set(alarmStyle.rawValue, forKey: Keys.alarmStyle) }
     }
 
-    /// 低药量报警阈值：暂未读取储药器余量，仅保存设定。
+    /// 低药量报警阈值：已接入泵端 Setting；实际余量显示来自泵状态。
     @Published var lowReservoirThreshold: Double {
         didSet { defaults.set(lowReservoirThreshold, forKey: Keys.lowReservoirThreshold) }
+    }
+
+    /// 独立安全台账：不会随“清空输注记录”一起删除。
+    @Published private(set) var safetyLedger: [SafetyLedgerEntry] = [] {
+        didSet { saveSafetyLedger() }
+    }
+
+    /// 泵端事件（来自 EntityHistory）。只保留最近 200 条。
+    @Published private(set) var pumpEvents: [PumpEvent] = [] {
+        didSet { savePumpEvents() }
     }
 
     private let defaults = UserDefaults.standard
@@ -70,6 +80,9 @@ final class BolusStore: ObservableObject {
         static let lowReservoirThreshold = "bolus.lowReservoirThreshold"
         static let minInterval10Migrated = "bolus.minInterval10Migrated"
         static let alarmDefaultMigrated = "bolus.alarmDefaultSoundVibrateMigrated"
+        static let safetyLedger = "safety.ledger"
+        static let safetyLedgerMigrated = "safety.ledgerMigrated"
+        static let pumpEvents = "pump.events"
     }
 
     private init() {
@@ -80,18 +93,45 @@ final class BolusStore: ObservableObject {
             profile = .standard
         }
 
+        var loadedRecords: [BolusRecord]
         if let data = UserDefaults.standard.data(forKey: Keys.records),
            let decoded = try? JSONDecoder().decode([BolusRecord].self, from: data) {
-            records = decoded
+            loadedRecords = decoded
         } else {
-            records = []
+            loadedRecords = []
         }
+
+        // 上次 App 在等待回执时被杀，记录会永久停在 sending；启动时标成失败，避免它被当成“今日已输注”。
+        var didCleanSending = false
+        let now = Date()
+        for index in loadedRecords.indices where loadedRecords[index].status == .sending {
+            if now.timeIntervalSince(loadedRecords[index].date) > 60 {
+                loadedRecords[index].status = .failed
+                loadedRecords[index].note = "应用重启，未确认泵回执；请核对泵"
+                didCleanSending = true
+            }
+        }
+        records = loadedRecords
 
         if let data = UserDefaults.standard.data(forKey: Keys.tempRecords),
            let decoded = try? JSONDecoder().decode([TempBasalRecord].self, from: data) {
             tempRecords = decoded
         } else {
             tempRecords = []
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Keys.safetyLedger),
+           let decoded = try? JSONDecoder().decode([SafetyLedgerEntry].self, from: data) {
+            safetyLedger = decoded
+        } else {
+            safetyLedger = []
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Keys.pumpEvents),
+           let decoded = try? JSONDecoder().decode([PumpEvent].self, from: data) {
+            pumpEvents = decoded
+        } else {
+            pumpEvents = []
         }
 
         liveDeliveryEnabled = UserDefaults.standard.bool(forKey: Keys.liveDelivery)
@@ -127,6 +167,29 @@ final class BolusStore: ObservableObject {
         if needsProfileSave {
             saveProfile()
         }
+
+        if didCleanSending {
+            saveRecords()
+        }
+
+        // 把旧版本里已经确认发送的大剂量导入独立台账；只导入一次。
+        if !defaults.bool(forKey: Keys.safetyLedgerMigrated) {
+            if safetyLedger.isEmpty {
+                safetyLedger = records
+                    .filter { $0.status == .sent }
+                    .map {
+                        SafetyLedgerEntry(date: $0.date,
+                                          kind: .bolus,
+                                          units: $0.actualTotal ?? $0.total,
+                                          status: .confirmed,
+                                          recordID: $0.id,
+                                          pumpName: nil,
+                                          note: "从旧输注记录迁移")
+                    }
+                saveSafetyLedger()
+            }
+            defaults.set(true, forKey: Keys.safetyLedgerMigrated)
+        }
     }
 
     // MARK: - 统计
@@ -139,45 +202,140 @@ final class BolusStore: ObservableObject {
         tempRecords.first
     }
 
+    /// 当前仍在计时、且已经确认发送的临时基础率。
+    var activeTempRecord: TempBasalRecord? {
+        guard let record = tempRecords.first,
+              record.status == .sent,
+              record.durationMinutes > 0 else { return nil }
+        let end = record.date.addingTimeInterval(Double(record.durationMinutes) * 60)
+        return end > Date() ? record : nil
+    }
+
     var todayTotal: Double {
         let calendar = Calendar.current
         return records
-            .filter { calendar.isDateInToday($0.date) && $0.status != .failed && $0.status != .cancelled }
-            .reduce(0) { $0 + $1.total }
+            .filter { calendar.isDateInToday($0.date) && $0.status == .sent }
+            .reduce(0) { $0 + ($1.actualTotal ?? $1.total) }
     }
 
     var todayCount: Int {
         let calendar = Calendar.current
-        return records.filter { calendar.isDateInToday($0.date) && $0.status != .failed && $0.status != .cancelled }.count
+        return records.filter { calendar.isDateInToday($0.date) && $0.status == .sent }.count
     }
 
     // MARK: - 安全校核
 
-    /// 返回拦截原因；nil 表示可以下发。只统计真实已下发（sent）的大剂量。
-    func safetyViolation(for units: Double) -> String? {
+    /// 返回拦截原因；nil 表示可以下发。安全限制只统计独立台账，不受历史清理影响。
+    /// - reservoirUnits: 泵端储药器余量（U）；nil 表示本次尚未收到泵状态。
+    func safetyViolation(for units: Double,
+                         reservoirUnits: Double? = nil,
+                         kind: SafetyLedgerEntry.Kind = .bolus) -> String? {
         let now = Date()
-        if units > profile.effectiveSingleLimit + 0.001 {
+
+        if kind == .bolus, units > profile.effectiveSingleLimit + 0.001 {
             return String(format: "超过单次上限 %.2f U，已拒绝。", profile.effectiveSingleLimit)
         }
 
-        let sent = records.filter { $0.status == .sent }
-        let hourTotal = sent
-            .filter { $0.date > now.addingTimeInterval(-3600) }
-            .reduce(0.0) { $0 + $1.total }
-        if hourTotal + units > profile.safeHourlyLimit + 0.001 {
-            return String(format: "近 1 小时已下发 %.2f U，再发 %.2f U 会超过每小时上限 %.1f U。",
-                          hourTotal, units, profile.safeHourlyLimit)
+        let counted = safetyLedger.filter { $0.isCounted }
+        if kind == .bolus {
+            let hourTotal = counted
+                .filter { $0.kind == .bolus && $0.date > now.addingTimeInterval(-3600) }
+                .reduce(0.0) { $0 + $1.units }
+            if hourTotal + units > profile.safeHourlyLimit + 0.001 {
+                return String(format: "近 1 小时实际下发 %.2f U，再发 %.2f U 会超过每小时上限 %.1f U。",
+                              hourTotal, units, profile.safeHourlyLimit)
+            }
+
+            if let last = counted
+                .filter({ $0.kind == .bolus })
+                .max(by: { $0.date < $1.date }) {
+                let elapsed = now.timeIntervalSince(last.date)
+                if elapsed < profile.safeMinInterval {
+                    return String(format: "距上次大剂量仅 %.0f 秒，最短间隔 %.0f 秒。",
+                                  max(0, elapsed), profile.safeMinInterval)
+                }
+            }
         }
 
-        if let last = sent.first {
-            let elapsed = now.timeIntervalSince(last.date)
-            if elapsed < profile.safeMinInterval {
-                return String(format: "距上次大剂量仅 %.0f 秒，最短间隔 %.0f 秒。",
-                              max(0, elapsed), profile.safeMinInterval)
+        if let reservoirUnits = reservoirUnits {
+            let remaining = reservoirUnits - units
+            if remaining < profile.safeReserveLowerLimit + 0.001 {
+                return String(format: "泵余量 %.0f U，扣除本次 %.2f U 后为 %.0f U，低于保留下限 %.0f U。",
+                              reservoirUnits, units, max(0, remaining), profile.safeReserveLowerLimit)
             }
         }
 
         return nil
+    }
+
+    var safetyHourTotal: Double {
+        let now = Date()
+        return safetyLedger
+            .filter { $0.kind == .bolus && $0.isCounted && $0.date > now.addingTimeInterval(-3600) }
+            .reduce(0.0) { $0 + $1.units }
+    }
+
+    var safetyLastBolusAt: Date? {
+        safetyLedger
+            .filter { $0.kind == .bolus && $0.isCounted }
+            .max(by: { $0.date < $1.date })?
+            .date
+    }
+
+    // MARK: - 安全台账维护
+
+    @discardableResult
+    func beginSafetyAttempt(kind: SafetyLedgerEntry.Kind,
+                            units: Double,
+                            recordID: UUID?,
+                            pumpName: String?) -> UUID {
+        let entry = SafetyLedgerEntry(kind: kind,
+                                      units: units,
+                                      status: .pending,
+                                      recordID: recordID,
+                                      pumpName: pumpName,
+                                      note: nil)
+        safetyLedger.insert(entry, at: 0)
+        trimSafetyLedger()
+        return entry.id
+    }
+
+    func confirmSafetyAttempt(id: UUID, actualUnits: Double, note: String? = nil) {
+        guard let index = safetyLedger.firstIndex(where: { $0.id == id }) else { return }
+        safetyLedger[index].units = actualUnits
+        safetyLedger[index].status = .confirmed
+        if let note = note { safetyLedger[index].note = note }
+    }
+
+    func failSafetyAttempt(id: UUID, note: String? = nil) {
+        guard let index = safetyLedger.firstIndex(where: { $0.id == id }) else { return }
+        safetyLedger[index].status = .failed
+        if let note = note { safetyLedger[index].note = note }
+    }
+
+    private func trimSafetyLedger() {
+        if safetyLedger.count > 2000 {
+            safetyLedger.removeLast(safetyLedger.count - 2000)
+        }
+    }
+
+    // MARK: - 泵事件
+
+    func recordPumpEvent(_ event: PumpEvent) {
+        let duplicate = pumpEvents.contains {
+            $0.eventIndex == event.eventIndex
+                && $0.eventType == event.eventType
+                && abs($0.date.timeIntervalSince(event.date)) < 60
+        }
+        guard !duplicate else { return }
+        pumpEvents.insert(event, at: 0)
+        if pumpEvents.count > 200 {
+            pumpEvents.removeLast(pumpEvents.count - 200)
+        }
+    }
+
+    func clearPumpEvents() {
+        pumpEvents.removeAll()
     }
 
     // MARK: - 记录维护
@@ -238,6 +396,107 @@ final class BolusStore: ObservableObject {
         }
     }
 
+    // MARK: - 导出
+
+    func makeHistoryExportFile() -> URL? {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let filename = "微泰科研泵历史-\(formatter.string(from: Date())).csv"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        do {
+            try historyCSV().write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    func historyCSV() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+
+        var rows: [String] = [
+            "类型,时间,状态,计划总量U,实际总量U,速率U/h,时长min,波形,来源,事件类型,事件等级,备注"
+        ]
+
+        for record in records {
+            rows.append([
+                "大剂量",
+                formatter.string(from: record.date),
+                record.status.title,
+                String(format: "%.3f", record.total),
+                record.actualTotal.map { String(format: "%.3f", $0) } ?? "",
+                "",
+                "\(record.durationMinutes)",
+                record.wave?.title ?? "普通",
+                record.source == .calculator ? "计算器" : "手动",
+                "",
+                "",
+                record.note ?? ""
+            ].map(Self.csvField).joined(separator: ","))
+        }
+
+        for record in tempRecords {
+            rows.append([
+                "临时基础率",
+                formatter.string(from: record.date),
+                record.status.title,
+                "",
+                record.actualTotal.map { String(format: "%.3f", $0) } ?? "",
+                String(format: "%.3f", record.rate),
+                "\(record.durationMinutes)",
+                "",
+                record.mode.title,
+                "",
+                "",
+                record.note ?? ""
+            ].map(Self.csvField).joined(separator: ","))
+        }
+
+        for event in pumpEvents {
+            rows.append([
+                "泵事件",
+                formatter.string(from: event.date),
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                event.typeTitle,
+                event.levelTitle,
+                event.detailText
+            ].map(Self.csvField).joined(separator: ","))
+        }
+
+        for entry in safetyLedger {
+            rows.append([
+                "安全台账",
+                formatter.string(from: entry.date),
+                entry.status.title,
+                "",
+                String(format: "%.3f", entry.units),
+                "",
+                "",
+                "",
+                entry.kind.title,
+                "",
+                "",
+                entry.note ?? ""
+            ].map(Self.csvField).joined(separator: ","))
+        }
+
+        return rows.joined(separator: "\n")
+    }
+
+    private static func csvField(_ value: String) -> String {
+        if value.contains(",") || value.contains("\"") || value.contains("\n") {
+            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return value
+    }
+
     // MARK: - 持久化
 
     private func saveProfile() {
@@ -253,5 +512,15 @@ final class BolusStore: ObservableObject {
     private func saveTempRecords() {
         guard let data = try? JSONEncoder().encode(tempRecords) else { return }
         defaults.set(data, forKey: Keys.tempRecords)
+    }
+
+    private func saveSafetyLedger() {
+        guard let data = try? JSONEncoder().encode(safetyLedger) else { return }
+        defaults.set(data, forKey: Keys.safetyLedger)
+    }
+
+    private func savePumpEvents() {
+        guard let data = try? JSONEncoder().encode(pumpEvents) else { return }
+        defaults.set(data, forKey: Keys.pumpEvents)
     }
 }

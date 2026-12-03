@@ -30,13 +30,30 @@ struct TempBasalConfirmView: View {
 
     private var isDryRun: Bool { !store.liveDeliveryEnabled }
 
+    private var actualTotal: Double {
+        EquilDeliveryCommand.actualTempBasalUnits(plan)
+    }
+
+    private var pumpBasalLimit: Double? {
+        ble.pumpSettings?.basalLimitUnits
+    }
+
+    private var pumpReservoir: Double? {
+        ble.pumpMonitor?.reservoirUnits
+    }
+
     private var canSubmit: Bool {
         ble.linkState == .connected
             && ble.pairingState == .paired
             && !isSubmitting
             && outcome == nil
             && plan.durationMinutes > 0
+            && plan.rate > 0
+            && (pumpBasalLimit.map { plan.rate <= $0 + 0.001 } ?? true)
             && (isDryRun || ble.pumpSettings != nil)
+            && store.safetyViolation(for: actualTotal,
+                                     reservoirUnits: pumpReservoir,
+                                     kind: .tempBasal) == nil
     }
 
     var body: some View {
@@ -90,7 +107,7 @@ struct TempBasalConfirmView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text(String(format: "持续 %.1f 小时 · 共 %.2f U",
+                Text(String(format: "持续 %.1f 小时 · 预计 %.2f U",
                             Double(plan.durationMinutes) / 60, plan.totalUnits))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -105,6 +122,15 @@ struct TempBasalConfirmView: View {
                 InfoRow(label: "目标速率", value: String(format: "%.2f U/h", plan.rate))
                 InfoRow(label: "时长", value: String(format: "%.1f 小时", Double(plan.durationMinutes) / 60))
                 InfoRow(label: "预计总量", value: String(format: "%.2f U", plan.totalUnits))
+                if abs(actualTotal - plan.totalUnits) > 0.0001 {
+                    InfoRow(label: "泵端实际", value: String(format: "%.3f U（0.025 U 取整）", actualTotal))
+                }
+                if let pumpBasalLimit = pumpBasalLimit {
+                    InfoRow(label: "泵端基础率上限", value: String(format: "%.2f U/h", pumpBasalLimit))
+                }
+                if let pumpReservoir = pumpReservoir {
+                    InfoRow(label: "泵端余量", value: String(format: "%.0f U", pumpReservoir))
+                }
             }
         }
     }
@@ -115,6 +141,15 @@ struct TempBasalConfirmView: View {
                     ? "干跑模式：只把命令写入通信日志，不会向泵写入任何数据。"
                     : "真实下发：将向已配对泵写入临时基础率命令。请确认目标速率与时长。",
                     tone: isDryRun ? .warning : .critical)
+            if let violation = store.safetyViolation(for: actualTotal,
+                                                      reservoirUnits: pumpReservoir,
+                                                      kind: .tempBasal) {
+                Callout(text: violation, tone: .critical)
+            }
+            if !isDryRun, pumpReservoir == nil {
+                Callout(text: "还没有收到泵端余量；本次「余量保留下限」无法校验，请先确认储药器余量。",
+                        tone: .warning)
+            }
             Callout(text: EquilDeliveryCommand.caveat, tone: .normal)
         }
     }
@@ -168,13 +203,19 @@ struct TempBasalConfirmView: View {
         isSubmitting = true
 
         let dryRun = isDryRun
+        let actual = actualTotal
         let record = TempBasalRecord(mode: plan.mode,
                                      percent: plan.percent,
                                      rate: plan.rate,
                                      durationMinutes: plan.durationMinutes,
                                      status: .sending,
-                                     note: dryRun ? "干跑" : "等待泵回执")
+                                     note: dryRun ? "干跑" : "等待泵回执",
+                                     actualTotal: actual)
         let id = store.insertTemp(record)
+        let ledgerID = dryRun ? nil : store.beginSafetyAttempt(kind: .tempBasal,
+                                                              units: actual,
+                                                              recordID: id,
+                                                              pumpName: ble.connectedName)
 
         ble.submitTempBasal(plan, dryRun: dryRun) { result in
             isSubmitting = false
@@ -182,12 +223,18 @@ struct TempBasalConfirmView: View {
             case .success:
                 store.updateTemp(id: id,
                                  status: dryRun ? .dryRun : .sent,
-                                 note: dryRun ? "干跑，未写入泵" : "泵已回执")
+                                 note: dryRun ? "干跑，未写入泵" : "泵已回执（ack=1）")
+                if let ledgerID = ledgerID {
+                    store.confirmSafetyAttempt(id: ledgerID, actualUnits: actual, note: "泵已回执")
+                }
                 outcome = .success(dryRun
                                    ? "干跑完成：命令已生成并写入通信日志，未发送到泵。"
-                                   : "泵已回执，临时基础率命令已下发。")
+                                   : "泵已回执（ack=1），临时基础率命令已下发。")
             case .failure(let error):
                 store.updateTemp(id: id, status: .failed, note: error.message)
+                if let ledgerID = ledgerID {
+                    store.failSafetyAttempt(id: ledgerID, note: error.message)
+                }
                 outcome = .failure("下发失败：\(error.message)")
             }
         }

@@ -34,6 +34,7 @@ final class PairingStore {
         password != nil
     }
 
+    /// 更新而不是“先删再写”：SecItemUpdate 失败时旧密码仍然保留。
     @discardableResult
     func save(_ password: String) -> Bool {
         guard PairingStore.isValid(password) else { return false }
@@ -42,7 +43,18 @@ final class PairingStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
+        let updates: [String: Any] = [
+            kSecValueData as String: Data(password.utf8)
+        ]
+
+        let updateStatus = SecItemUpdate(query as CFDictionary, updates as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        guard updateStatus == errSecItemNotFound else {
+            // 不用 Delete 兜底；删掉旧值再 Add 失败会让用户彻底失去正确密码。
+            return false
+        }
 
         var attributes = query
         attributes[kSecValueData as String] = Data(password.utf8)

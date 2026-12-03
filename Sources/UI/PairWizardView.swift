@@ -38,7 +38,11 @@ struct PairWizardView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
-                        showExitConfirm = true
+                        if step == 3, ble.pairingState == .paired {
+                            dismiss()
+                        } else {
+                            showExitConfirm = true
+                        }
                     } label: {
                         Image(systemName: "chevron.left")
                     }
@@ -52,6 +56,9 @@ struct PairWizardView: View {
                 Button("继续配对", role: .cancel) {}
                 Button("退出", role: .destructive) {
                     ble.stopScan()
+                    if ble.linkState == .connected || ble.linkState == .connecting {
+                        ble.disconnect()
+                    }
                     dismiss()
                 }
             } message: {
@@ -73,8 +80,13 @@ struct PairWizardView: View {
             }
             .onDisappear {
                 ble.stopScan()
+                if ble.pairingState != .paired,
+                   ble.linkState == .connected || ble.linkState == .connecting {
+                    ble.disconnect()
+                }
             }
         }
+        .interactiveDismissDisabled(isPairingRunning || step == 2)
     }
 
     private var stepTitle: String {

@@ -7,6 +7,7 @@ struct BasalView: View {
     @State private var draft = TempBasalDraft()
     @State private var showConfirm = false
     @State private var showCancelConfirm = false
+    @State private var actionMessage: String?
 
     private var plan: TempBasalPlan { TempBasalCalculator.plan(draft: draft, profile: store.profile) }
     private var isDryRun: Bool { !store.liveDeliveryEnabled }
@@ -28,7 +29,7 @@ struct BasalView: View {
         Binding(
             get: { Int((draft.hours * 60).rounded()) },
             set: { newValue in
-                let minutes = min(1440, max(1, newValue))
+                let minutes = min(1440, max(30, newValue))
                 draft.hours = Double(minutes) / 60
             }
         )
@@ -68,6 +69,14 @@ struct BasalView: View {
             Button("取消临时基础率", role: .destructive) { cancelTempBasal() }
         } message: {
             Text(isDryRun ? "当前为干跑，只会记录日志，不写泵。" : "将向已配对泵发送取消临时基础率命令。")
+        }
+        .alert("操作结果", isPresented: Binding(
+            get: { actionMessage != nil },
+            set: { if !$0 { actionMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { actionMessage = nil }
+        } message: {
+            Text(actionMessage ?? "")
         }
     }
 
@@ -129,7 +138,7 @@ struct BasalView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
-                Text("按绝对值下发，到达时长后泵应自动恢复基础率。1…1440 分钟。")
+                Text("按绝对值下发，到达时长后泵应自动恢复基础率。30…1440 分钟（泵端最小 30 分钟）。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -137,11 +146,16 @@ struct BasalView: View {
     }
 
     private var currentText: String {
-        guard let last = store.lastTempRecord else { return "当前：无" }
-        return String(format: "当前：%.2f U/h · %.1f 小时（%@）",
-                      last.rate,
-                      Double(last.durationMinutes) / 60,
-                      Self.timeText(last.date))
+        if let active = store.activeTempRecord {
+            let remaining = max(0, active.date.addingTimeInterval(Double(active.durationMinutes) * 60).timeIntervalSinceNow / 60)
+            return String(format: "当前：%.2f U/h · 剩余约 %.0f 分钟（%@）",
+                          active.rate, remaining, Self.timeText(active.date))
+        }
+        if let last = store.lastTempRecord {
+            return String(format: "当前：无 · 上次 %.2f U/h / %.0f 分钟（%@）",
+                          last.rate, Double(last.durationMinutes), Self.timeText(last.date))
+        }
+        return "当前：无"
     }
 
     private var recentCard: some View {
@@ -196,11 +210,12 @@ struct BasalView: View {
                                              percent: plan.percent,
                                              rate: plan.rate,
                                              durationMinutes: 0,
-                                             status: dryRun ? .dryRun : .sent,
-                                             note: "取消临时基础率")
+                                             status: dryRun ? .dryRun : .cancelled,
+                                             note: dryRun ? "干跑：取消临时基础率" : "泵已回执，取消临时基础率")
                 store.insertTemp(record)
-            case .failure:
-                break
+                actionMessage = dryRun ? "干跑完成：取消命令只写日志。" : "泵已回执，取消临时基础率命令已下发。"
+            case .failure(let error):
+                actionMessage = "取消临时基础率失败：\(error.message)"
             }
         }
     }
