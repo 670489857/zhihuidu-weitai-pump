@@ -344,7 +344,7 @@ struct EquilDeviceInfo: Equatable {
 }
 
 enum EquilProtocolStatus {
-    static let summary = "v0.3.13：ACK 失败判定、独立安全台账、泵状态/事件、刷新只读与密码“确认后再保存”；默认干跑。"
+    static let summary = "v0.3.14：ACK 失败判定、独立安全台账、泵状态/事件、刷新只读、密码“确认后再保存”、方波扩展段占用与参数逐条 ACK；默认干跑。"
     static let transport = "传输：CoreBluetooth，服务 F000/FFE0，特征 F001/FFE1"
     static let frame = "帧层：LibFrame 0x2D 帧头 / 0x2F 转义（仍待与 native LibFrame_Pack 台架核对）"
     static let commands = "命令层：EntityMessage；已接入 queryDevice、setModel、Setting、bolus、temporary、stop/历史状态"

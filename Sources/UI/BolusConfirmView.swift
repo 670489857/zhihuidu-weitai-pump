@@ -68,6 +68,7 @@ struct BolusConfirmView: View {
             && plan.total > 0
             && actualTotal > 0
             && actualTotal <= effectiveLimit + 0.001
+            && store.activeExtendedBolus == nil
             && (isDryRun || ble.pumpSettings != nil)
             && store.safetyViolation(for: actualTotal,
                                      reservoirUnits: pumpReservoir,
@@ -200,6 +201,13 @@ struct BolusConfirmView: View {
                         tone: .warning)
             }
 
+            if let active = store.activeExtendedBolus {
+                Callout(text: String(format: "已有方波/双波扩展段仍在输注（记录于 %@，约剩 %.0f 分钟）；不能叠加新的大剂量。",
+                                     Self.timeText(active.date),
+                                     max(0, active.date.addingTimeInterval(Double(active.durationMinutes) * 60).timeIntervalSinceNow / 60)),
+                        tone: .critical)
+            }
+
             Callout(text: EquilDeliveryCommand.caveat, tone: .normal)
         }
     }
@@ -245,6 +253,12 @@ struct BolusConfirmView: View {
     private var buttonColor: Color {
         if isSubmitting { return Color.gray }
         return isDryRun ? Color.orange : Color.red
+    }
+
+    private static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd HH:mm"
+        return formatter.string(from: date)
     }
 
     private func resultCard(_ outcome: Outcome) -> some View {

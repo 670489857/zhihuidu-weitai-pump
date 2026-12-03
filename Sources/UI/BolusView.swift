@@ -15,6 +15,7 @@ struct BolusView: View {
             && ble.pairingState == .paired
             && plan.total > 0
             && !ble.bolusDeliveryState.isBusy
+            && store.activeExtendedBolus == nil
     }
 
     private var durationMinutes: Binding<Int> {
@@ -204,6 +205,13 @@ struct BolusView: View {
                      : "干跑模式：只生成命令与日志，不写泵。")
                     .font(.system(size: 12))
                     .foregroundStyle(store.liveDeliveryEnabled ? Color.red : Color.secondary)
+
+                if let active = store.activeExtendedBolus {
+                    Text(String(format: "已有方波/双波在输注（约剩 %.0f 分钟），不能叠加新的大剂量。",
+                                max(0, active.date.addingTimeInterval(Double(active.durationMinutes) * 60).timeIntervalSinceNow / 60)))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                }
 
                 if ble.bolusDeliveryState != .idle {
                     Text("状态：\(ble.bolusDeliveryState.title)")

@@ -159,6 +159,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
     private var refreshTimeoutWorkItem: DispatchWorkItem?
     private var settingsReadTimeoutWorkItem: DispatchWorkItem?
     private var settingsWriteTimeoutWorkItem: DispatchWorkItem?
+    private var settingsWriteQueue: [(parameter: UInt8, data: [UInt8], label: String)] = []
+    private var settingsWriteIndex = 0
     private var receivedSettingParams: Set<UInt8> = []
     private var bolusCompletion: ((Result<Void, BolusDeliveryError>) -> Void)?
     private var bolusTimeoutWorkItem: DispatchWorkItem?
@@ -203,6 +205,12 @@ final class EquilBLEManager: NSObject, ObservableObject {
 
     func connect(_ device: DiscoveredDevice, password: String? = nil) {
         guard let peripheral = peripherals[device.id] else { return }
+
+        // 切换到另一台泵/重新建链时，旧链路上等待回执的命令不能继续挂着；
+        // 否则新泵的 ACK 可能被当成旧命令的成功回执。
+        if activePeripheral?.identifier != device.id {
+            abandonPendingDeliveriesForReconnect()
+        }
 
         if let password = password {
             guard PairingStore.isValid(password) else {
@@ -257,6 +265,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
         isWritingPumpSettings = false
         isReadingPumpSettings = false
         receivedSettingParams.removeAll()
+        settingsWriteQueue.removeAll()
+        settingsWriteIndex = 0
         pumpMonitor = nil
         deviceQueryPurpose = nil
         refreshTimeoutWorkItem?.cancel()
@@ -351,7 +361,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     /// 三条读命令之间留间隔，避免复用上一包的 ack 字段。
     func readAllPumpParameters() {
         guard linkState == .connected, notifyReady, pairingState == .paired else { return }
-        guard !isReadingPumpSettings else { return }
+        guard !isReadingPumpSettings, !isWritingPumpSettings else { return }
         isReadingPumpSettings = true
         receivedSettingParams.removeAll()
         pumpSettingsStatus = "读取泵参数…"
@@ -422,46 +432,90 @@ final class EquilBLEManager: NSObject, ObservableObject {
             return true
         }
 
+        return beginSettingsWriteSequence([
+            (parameter: EquilSettingParameter.setting, data: settingData, label: "Setting"),
+            (parameter: EquilSettingParameter.bolusRatio, data: ratioData, label: "大剂量速率"),
+            (parameter: EquilSettingParameter.alarm, data: alarmData, label: "提示音")
+        ])
+    }
+
+    /// 逐条写入：每条必须收到 op=6 / data[0]=1 的 ACK，才发下一条。
+    /// 任何一条失败就中止，不再继续写后面两条。
+    private func beginSettingsWriteSequence(_ items: [(parameter: UInt8, data: [UInt8], label: String)]) -> Bool {
+        settingsWriteQueue = items
+        settingsWriteIndex = 0
         isWritingPumpSettings = true
         receivedSettingParams.removeAll()
         pumpSettingsStatus = "写入泵参数…"
         settingsWriteTimeoutWorkItem?.cancel()
+
         let timeout = DispatchWorkItem { [weak self] in
             guard let self = self, self.isWritingPumpSettings else { return }
-            self.isWritingPumpSettings = false
-            self.pumpSettingsStatus = "写入后未回读确认；请重新读取泵参数并核对"
-            self.appendLog("SETTING 写入超时：未完成回读确认")
+            self.failSettingsWriteSequence("等待泵回执超时（6 秒）")
         }
         settingsWriteTimeoutWorkItem = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timeout)
 
-        if !sendCommand(operation: 1, parameter: EquilSettingParameter.setting, data: settingData,
-                        sourcePort: 4, targetPort: 4, mode: 0) {
-            isWritingPumpSettings = false
-            settingsWriteTimeoutWorkItem?.cancel()
-            pumpSettingsStatus = "写入失败：数据通道未就绪"
+        guard sendNextSettingWrite() else { return false }
+        return true
+    }
+
+    private func sendNextSettingWrite() -> Bool {
+        guard isWritingPumpSettings else { return false }
+        guard settingsWriteIndex < settingsWriteQueue.count else {
+            completeSettingsWriteSequence()
+            return true
+        }
+
+        let item = settingsWriteQueue[settingsWriteIndex]
+        guard sendCommand(operation: 1, parameter: item.parameter, data: item.data,
+                          sourcePort: 4, targetPort: 4, mode: 0) else {
+            failSettingsWriteSequence("数据通道未就绪")
             return false
         }
+        appendLog("SETTING 写入 \(item.label) 已发送，等待 ack")
+        return true
+    }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
-            guard let self = self else { return }
-            self.sendCommand(operation: 1, parameter: EquilSettingParameter.bolusRatio, data: ratioData,
-                             sourcePort: 4, targetPort: 4, mode: 0)
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { [weak self] in
-                guard let self = self else { return }
-                self.sendCommand(operation: 1, parameter: EquilSettingParameter.alarm, data: alarmData,
-                                 sourcePort: 4, targetPort: 4, mode: 0)
-
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.90) { [weak self] in
-                    guard let self = self else { return }
-                    self.isWritingPumpSettings = false
-                    self.pumpSettingsStatus = "已发送，等待回读"
-                    self.readAllPumpParameters()
-                }
+    private func handleSettingWriteACK(parameter: UInt8, data: [UInt8]) {
+        guard isWritingPumpSettings,
+              settingsWriteIndex < settingsWriteQueue.count,
+              settingsWriteQueue[settingsWriteIndex].parameter == parameter else { return }
+        let ack = data.first ?? 0xFF
+        guard ack == 1 else {
+            failSettingsWriteSequence(Self.ackFailureText(ack))
+            return
+        }
+        settingsWriteIndex += 1
+        if settingsWriteIndex >= settingsWriteQueue.count {
+            completeSettingsWriteSequence()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                _ = self?.sendNextSettingWrite()
             }
         }
-        return true
+    }
+
+    private func completeSettingsWriteSequence() {
+        guard isWritingPumpSettings else { return }
+        settingsWriteTimeoutWorkItem?.cancel()
+        isWritingPumpSettings = false
+        settingsWriteQueue.removeAll()
+        settingsWriteIndex = 0
+        pumpSettingsStatus = "参数已确认，等待回读"
+        appendLog("SETTING 三条写入均收到 ack=1")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            self?.readAllPumpParameters()
+        }
+    }
+
+    private func failSettingsWriteSequence(_ reason: String) {
+        settingsWriteTimeoutWorkItem?.cancel()
+        isWritingPumpSettings = false
+        settingsWriteQueue.removeAll()
+        settingsWriteIndex = 0
+        pumpSettingsStatus = "写入失败：\(reason)"
+        appendLog("SETTING 写入失败：\(reason)")
     }
 
     private static func le32(_ value: Int32) -> [UInt8] {
@@ -508,6 +562,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         }
         guard plan.total > 0 else {
             completion(.failure("大剂量总量为 0"))
+            return
+        }
+        guard dryRun || BolusStore.shared.activeExtendedBolus == nil else {
+            completion(.failure("已有方波/双波扩展段仍在输注，不能叠加新的大剂量"))
             return
         }
         guard bolusCompletion == nil else {
@@ -595,7 +653,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
     }
 
     private func handleBolusResponse(operation: UInt8, data: [UInt8]) {
-        guard operation == 1, let completion = bolusCompletion else { return }
+        // 科研版 SDK 的确认帧是 EntityMessage.OPERATION_ACKNOWLEDGE = 6；
+        // data[0] 才是 FUNCTION_OK / FUNCTION_FAIL。旧代码误把 SET 的 op=1 当回执，
+        // 真机 ACK 会被忽略并最终超时。这里同时接受 6 和 1，兼容个别固件回显。
+        guard operation == 6 || operation == 1, let completion = bolusCompletion else { return }
         let ack = data.first ?? 0xFF
         guard ack == 1 else {
             failPendingBolus(Self.ackFailureText(ack))
@@ -734,7 +795,7 @@ final class EquilBLEManager: NSObject, ObservableObject {
     }
 
     private func handleTempBasalResponse(operation: UInt8, data: [UInt8]) {
-        guard operation == 1, let completion = tempBasalCompletion else { return }
+        guard operation == 6 || operation == 1, let completion = tempBasalCompletion else { return }
         let ack = data.first ?? 0xFF
         guard ack == 1 else {
             failPendingTempBasal(Self.ackFailureText(ack))
@@ -880,14 +941,16 @@ final class EquilBLEManager: NSObject, ObservableObject {
         deviceQueryPurpose = nil
         refreshTimeoutWorkItem?.cancel()
         pairingState = .paired
-        pairingDetail = "配对成功，密码与泵一致"
 
         // 只有泵确认配对成功后才保存密码；输错密码不会覆盖旧密码。
-        if let password = activePassword, PairingStore.shared.save(password) {
+        let saved = activePassword.map { PairingStore.shared.save($0) } ?? false
+        if saved {
             hasStoredPassword = true
+            pairingDetail = "配对成功，密码已保存"
             appendLog("配对成功：密码已保存到 Keychain")
         } else {
             hasStoredPassword = PairingStore.shared.hasPassword
+            pairingDetail = "配对成功，但新密码未保存；本机仍保留旧密码，请重试保存或重新配对"
             appendLog("配对成功，但密码保存失败；旧密码保持不变")
         }
         appendLog("配对成功：密码与泵一致")
@@ -1040,6 +1103,14 @@ final class EquilBLEManager: NSObject, ObservableObject {
             handleTempBasalResponse(operation: operation, data: data)
         }
 
+        // 参数写入的 ACK 也是 op=6，data[0]=1；必须先消耗掉，不能当成回读快照。
+        if operation == 6, rxSourcePort == 4, data.count <= 2,
+           (parameter == EquilSettingParameter.setting
+            || parameter == EquilSettingParameter.bolusRatio
+            || parameter == EquilSettingParameter.alarm) {
+            handleSettingWriteACK(parameter: parameter, data: data)
+        }
+
         if parameter == EquilSettingParameter.setting,
            let snapshot = EquilPumpSettingSnapshot(data: data) {
             pumpSettings = snapshot
@@ -1111,6 +1182,15 @@ final class EquilBLEManager: NSObject, ObservableObject {
         rxChecksumBytes = [0, 0]
     }
 
+    private func abandonPendingDeliveriesForReconnect() {
+        if bolusCompletion != nil {
+            failPendingBolus("切换连接，旧大剂量命令未确认")
+        }
+        if tempBasalCompletion != nil {
+            failPendingTempBasal("切换连接，旧临时基础率命令未确认")
+        }
+    }
+
     private func resetLink() {
         linkState = .idle
         connectedName = nil
@@ -1129,6 +1209,8 @@ final class EquilBLEManager: NSObject, ObservableObject {
         isWritingPumpSettings = false
         isReadingPumpSettings = false
         receivedSettingParams.removeAll()
+        settingsWriteQueue.removeAll()
+        settingsWriteIndex = 0
         deviceQueryPurpose = nil
         activePassword = PairingStore.shared.password
         hasStoredPassword = PairingStore.shared.hasPassword

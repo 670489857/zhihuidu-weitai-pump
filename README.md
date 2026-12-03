@@ -56,7 +56,7 @@ data (8 字节, int32 小端, ProfileTemporary):
 
 停止大剂量、取消临时基础率为同一 op/param、字段全 0。首次真机联调前请勿打开真实下发。
 
-v0.3.13 额外接入：泵回执 `data[0] == 1` 才判定成功；独立安全台账；`EntityHistory` 电池/储药器/事件；刷新设备信息只读；配对密码在泵确认成功后才写入 Keychain。
+v0.3.14 额外接入：泵回执为 `EntityMessage.OPERATION_ACKNOWLEDGE=6`，且 `data[0] == 1` 才判定成功；独立安全台账；`EntityHistory` 电池/储药器/事件；刷新设备信息只读；配对密码在泵确认成功后才写入 Keychain；方波/双波扩展段存活期间禁止叠加新的大剂量；参数写入逐条等待 ACK。
 
 ## 构建
 

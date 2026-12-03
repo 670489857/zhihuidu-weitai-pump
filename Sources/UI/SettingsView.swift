@@ -21,10 +21,23 @@ struct SettingsView: View {
     @State private var pendingTempPlan: TempBasalPlan?
     @State private var showBolusConfirm = false
     @State private var showTempConfirm = false
-    @State private var showCancelTempConfirm = false
-    @State private var showCancelBolusConfirm = false
-    @State private var showLiveDeliveryConfirm = false
-    @State private var actionMessage: String?
+    @State private var activeAlert: ActiveAlert?
+
+    private enum ActiveAlert: Identifiable {
+        case cancelTemp
+        case cancelBolus
+        case liveDelivery
+        case result(String)
+
+        var id: String {
+            switch self {
+            case .cancelTemp: return "cancelTemp"
+            case .cancelBolus: return "cancelBolus"
+            case .liveDelivery: return "liveDelivery"
+            case .result(let message): return "result-\(message)"
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -98,37 +111,40 @@ struct SettingsView: View {
                     .environmentObject(bolus)
             }
         }
-        .alert("取消临时基础率？", isPresented: $showCancelTempConfirm) {
-            Button("保留", role: .cancel) {}
-            Button("取消临时基础率", role: .destructive) { cancelTempBasal() }
-        } message: {
-            Text(bolus.liveDeliveryEnabled
-                 ? "将向已配对泵发送取消临时基础率命令。"
-                 : "当前是干跑：只记录日志，不会向泵写入。")
-        }
-        .alert("取消大剂量？", isPresented: $showCancelBolusConfirm) {
-            Button("保留", role: .cancel) {}
-            Button("停止输注", role: .destructive) { cancelBolus() }
-        } message: {
-            Text(bolus.liveDeliveryEnabled
-                 ? "将向已配对泵发送停止大剂量命令。"
-                 : "当前是干跑：只记录日志，不会向泵写入。")
-        }
-        .alert("开启真实下发？", isPresented: $showLiveDeliveryConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("开启真实下发", role: .destructive) {
-                bolus.liveDeliveryEnabled = true
+        .alert(item: $activeAlert) { item in
+            switch item {
+            case .cancelTemp:
+                return Alert(
+                    title: Text("取消临时基础率？"),
+                    message: Text(bolus.liveDeliveryEnabled
+                                  ? "将向已配对泵发送取消临时基础率命令。"
+                                  : "当前是干跑：只记录日志，不会向泵写入。"),
+                    primaryButton: .destructive(Text("取消临时基础率")) { cancelTempBasal() },
+                    secondaryButton: .cancel(Text("保留"))
+                )
+            case .cancelBolus:
+                return Alert(
+                    title: Text("取消大剂量？"),
+                    message: Text(bolus.liveDeliveryEnabled
+                                  ? "将向已配对泵发送停止大剂量命令。"
+                                  : "当前是干跑：只记录日志，不会向泵写入。"),
+                    primaryButton: .destructive(Text("停止输注")) { cancelBolus() },
+                    secondaryButton: .cancel(Text("保留"))
+                )
+            case .liveDelivery:
+                return Alert(
+                    title: Text("开启真实下发？"),
+                    message: Text("开启后确认页会向泵写入。请先完成台架/真机验证，并保留泵端物理急停手段。"),
+                    primaryButton: .destructive(Text("开启真实下发")) { bolus.liveDeliveryEnabled = true },
+                    secondaryButton: .cancel(Text("取消"))
+                )
+            case .result(let message):
+                return Alert(
+                    title: Text("操作结果"),
+                    message: Text(message),
+                    dismissButton: .default(Text("好"))
+                )
             }
-        } message: {
-            Text("开启后确认页会向泵写入。请先完成台架/真机验证，并保留泵端物理急停手段。")
-        }
-        .alert("操作结果", isPresented: Binding(
-            get: { actionMessage != nil },
-            set: { if !$0 { actionMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { actionMessage = nil }
-        } message: {
-            Text(actionMessage ?? "")
         }
     }
 
@@ -156,7 +172,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                actionPill("输注", tint: AppTheme.accent, enabled: canDeliver) {
+                actionPill("输注", tint: AppTheme.accent, enabled: canDeliverBolus) {
                     sendQuickBolus()
                 }
 
@@ -166,7 +182,12 @@ struct SettingsView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
 
-                if let last = bolus.lastRecord {
+                if let active = bolus.activeExtendedBolus {
+                    Text(String(format: "方波/双波输注中（约剩 %.0f 分钟），暂不能再开一针。",
+                                max(0, active.date.addingTimeInterval(Double(active.durationMinutes) * 60).timeIntervalSinceNow / 60)))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                } else if let last = bolus.lastRecord {
                     Text(String(format: "最近一次 %.2f U（%@）", last.total, Self.timeText(last.date)))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -221,7 +242,7 @@ struct SettingsView: View {
                         sendTempBasal()
                     }
                     actionPill("取消", tint: .red, enabled: canDeliver) {
-                        showCancelTempConfirm = true
+                        activeAlert = .cancelTemp
                     }
                 }
 
@@ -279,11 +300,11 @@ struct SettingsView: View {
 
                 HStack(spacing: 10) {
                     actionPill("设置", tint: AppTheme.accent,
-                               enabled: canDeliver && squareUnits != nil && squareMinutes != nil) {
+                               enabled: canDeliverBolus && squareUnits != nil && squareMinutes != nil) {
                         sendSquareBolus()
                     }
                     actionPill("取消", tint: .red, enabled: canDeliver) {
-                        showCancelBolusConfirm = true
+                        activeAlert = .cancelBolus
                     }
                 }
 
@@ -302,6 +323,11 @@ struct SettingsView: View {
         ble.linkState == .connected && ble.pairingState == .paired
     }
 
+    /// 有方波/双波扩展段时，禁止再开一针，但临时基础率和“取消”仍可用。
+    private var canDeliverBolus: Bool {
+        canDeliver && bolus.activeExtendedBolus == nil
+    }
+
     private var tempBasalStatusText: String {
         if let active = bolus.activeTempRecord {
             return String(format: "当前：%.2f U/h · 剩余约 %.0f 分钟（%@）",
@@ -317,6 +343,11 @@ struct SettingsView: View {
     }
 
     private var squareStatusText: String {
+        if let active = bolus.activeExtendedBolus {
+            return String(format: "进行中：约剩 %.0f 分钟（%@）",
+                          max(0, active.date.addingTimeInterval(Double(active.durationMinutes) * 60).timeIntervalSinceNow / 60),
+                          Self.timeText(active.date))
+        }
         guard let last = bolus.records.first(where: { $0.wave == .square }) else { return "当前：无" }
         return String(format: "最近方波：%.2f U（%@）", last.total, Self.timeText(last.date))
     }
@@ -382,9 +413,9 @@ struct SettingsView: View {
                                                  note: "干跑：取消临时基础率")
                     bolus.insertTemp(record)
                 }
-                actionMessage = dryRun ? "干跑完成：取消命令只写日志。" : "泵已回执，取消临时基础率命令已下发。"
+                showResult(dryRun ? "干跑完成：取消命令只写日志。" : "泵已回执，取消临时基础率命令已下发。")
             case .failure(let error):
-                actionMessage = "取消临时基础率失败：\(error.message)"
+                showResult("取消临时基础率失败：\(error.message)")
             }
         }
     }
@@ -394,10 +425,20 @@ struct SettingsView: View {
         ble.stopBolus(dryRun: dryRun) { result in
             switch result {
             case .success:
-                actionMessage = dryRun ? "干跑完成：停止命令只写日志。" : "泵已回执，停止大剂量命令已下发。"
+                if !dryRun {
+                    bolus.cancelActiveExtendedBolus(note: "泵已回执，用户停止方波/双波")
+                }
+                showResult(dryRun ? "干跑完成：停止命令只写日志。" : "泵已回执，停止大剂量命令已下发。")
             case .failure(let error):
-                actionMessage = "停止大剂量失败：\(error.message)"
+                showResult("停止大剂量失败：\(error.message)")
             }
+        }
+    }
+
+    private func showResult(_ message: String) {
+        // 让当前 alert 先完成消失，再弹结果，避免同一个 alert(item:) 被吞掉。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            activeAlert = .result(message)
         }
     }
 
@@ -857,7 +898,7 @@ struct SettingsView: View {
                     .font(.system(size: 13, weight: .medium))
                     .buttonStyle(.plain)
                     .foregroundStyle(AppTheme.accent)
-                    .disabled(ble.linkState != .connected || ble.pairingState != .paired || ble.isReadingPumpSettings)
+                    .disabled(ble.linkState != .connected || ble.pairingState != .paired || ble.isReadingPumpSettings || ble.isWritingPumpSettings)
 
                     Spacer()
 
@@ -904,7 +945,7 @@ struct SettingsView: View {
             get: { bolus.liveDeliveryEnabled },
             set: { newValue in
                 if newValue {
-                    showLiveDeliveryConfirm = true
+                    activeAlert = .liveDelivery
                 } else {
                     bolus.liveDeliveryEnabled = false
                 }

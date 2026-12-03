@@ -202,6 +202,19 @@ final class BolusStore: ObservableObject {
         tempRecords.first
     }
 
+    /// 当前仍在进行的方波/双波扩展段。
+    /// 泵回 ACK 后记录是 `.sent`，但扩展段还可能持续几小时；这段时间不能再叠加一针。
+    var activeExtendedBolus: BolusRecord? {
+        let now = Date()
+        return records.first { record in
+            guard record.status == .sent,
+                  record.extended > 0.0001,
+                  record.durationMinutes > 0 else { return false }
+            let end = record.date.addingTimeInterval(Double(record.durationMinutes) * 60)
+            return end > now
+        }
+    }
+
     /// 当前仍在计时、且已经确认发送的临时基础率。
     var activeTempRecord: TempBasalRecord? {
         guard let record = tempRecords.first,
@@ -357,6 +370,12 @@ final class BolusStore: ObservableObject {
 
     func delete(id: UUID) {
         records.removeAll { $0.id == id }
+    }
+
+    /// 泵确认停止方波/双波后，把仍在计时的记录标成取消，解除 App 侧的重复下发拦截。
+    func cancelActiveExtendedBolus(note: String) {
+        guard let active = activeExtendedBolus else { return }
+        update(id: active.id, status: .cancelled, note: note)
     }
 
     func clearRecords() {
