@@ -661,10 +661,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         if !dryRun, let monitor = pumpMonitor {
             let remaining = monitor.reservoirUnits - EquilDeliveryCommand.actualBolusUnits(plan)
             if remaining < BolusStore.shared.profile.safeReserveLowerLimit + 0.001 {
-                completion(.failure(String(format: "泵余量 %.0f U，扣除本次后只剩 %.0f U，低于保留下限 %.0f U。",
-                                           monitor.reservoirUnits,
-                                           max(0, remaining),
-                                           BolusStore.shared.profile.safeReserveLowerLimit)))
+                completion(.failure(BolusDeliveryError(message: String(format: "泵余量 %.0f U，扣除本次后只剩 %.0f U，低于保留下限 %.0f U。",
+                                                                   monitor.reservoirUnits,
+                                                                   max(0, remaining),
+                                                                   BolusStore.shared.profile.safeReserveLowerLimit))))
                 return
             }
         }
@@ -816,10 +816,10 @@ final class EquilBLEManager: NSObject, ObservableObject {
         if !dryRun, let monitor = pumpMonitor {
             let remaining = monitor.reservoirUnits - EquilDeliveryCommand.actualTempBasalUnits(plan)
             if remaining < BolusStore.shared.profile.safeReserveLowerLimit + 0.001 {
-                completion(.failure(String(format: "泵余量 %.0f U，扣除本次后只剩 %.0f U，低于保留下限 %.0f U。",
-                                           monitor.reservoirUnits,
-                                           max(0, remaining),
-                                           BolusStore.shared.profile.safeReserveLowerLimit)))
+                completion(.failure(BolusDeliveryError(message: String(format: "泵余量 %.0f U，扣除本次后只剩 %.0f U，低于保留下限 %.0f U。",
+                                                                   monitor.reservoirUnits,
+                                                                   max(0, remaining),
+                                                                   BolusStore.shared.profile.safeReserveLowerLimit))))
                 return
             }
         }
